@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import type { AttachedFile } from './types/sessionTypes';
-import { PATH_NOTE_MEDIA_TYPE } from '@/sync/attachment-files';
+import { PATH_NOTE_MEDIA_TYPE, pathNoteText } from '@/sync/attachment-files';
+import { groupedFrames } from '@/lib/video/frameParts';
+
+const CLEARED_FRAMES = 'oc-frames-cleared:';
 
 export const serverAttachmentSchema = z.object({
     id: z.string(),
@@ -59,7 +62,7 @@ export const toAttachedFile = (attachment: ServerQueueAttachment): AttachedFile 
     const dataUrl = storedDataUrl(attachment);
     const bytes = dataUrl ? decodeDataUrl(dataUrl) : null;
     const file: AttachedFile = {
-        id: attachment.id,
+        id: attachment.id.startsWith(CLEARED_FRAMES) ? attachment.id.slice(CLEARED_FRAMES.length) : attachment.id,
         file: new File(bytes ? [bytes] : [], attachment.filename, { type: attachment.mimeType }),
         dataUrl,
         mimeType: attachment.mimeType,
@@ -70,6 +73,7 @@ export const toAttachedFile = (attachment: ServerQueueAttachment): AttachedFile 
     if (attachment.serverPath) file.serverPath = attachment.serverPath;
     if (attachment.agentPath) file.agentPath = attachment.agentPath;
     if (attachment.original) file.original = attachment.original;
+    if (attachment.id.startsWith(CLEARED_FRAMES)) file.videoFrameState = 'cleared';
     return file;
 };
 
@@ -88,9 +92,32 @@ export const withOriginalAttachment = (attachment: AttachedFile): AttachedFile =
     return { ...held, saveOnSend: true };
 };
 
+export function restoreQueuedAttachments(attachments: readonly AttachedFile[]): AttachedFile[] {
+    const parts = attachments.map(file => ({ file, mime: file.mimeType, filename: file.filename, url: file.dataUrl }));
+    const { groups, grouped } = groupedFrames(parts);
+    return parts.flatMap(part => {
+        if (grouped.has(part)) return [];
+        const restored = withOriginalAttachment(part.file);
+        const group = groups.get(part);
+        if (!group) return [restored];
+        const frames = group.map(({ ms, pinned, url }) => ({ ms, pinned, url }));
+        const clip: AttachedFile = { ...restored, videoFrames: {
+            count: frames.every(frame => frame.pinned) ? 'pins' : frames.length, frames,
+        } };
+        const note = pathNoteText(clip.dataUrl);
+        if (note) {
+            const text = note.slice(0, note.lastIndexOf('\nVideo frames ') + 1);
+            const bytes = new TextEncoder().encode(text);
+            clip.dataUrl = `data:${PATH_NOTE_MEDIA_TYPE};base64,${btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''))}`;
+            clip.file = new File([bytes], clip.filename, { type: clip.mimeType });
+        }
+        return [clip];
+    });
+}
+
 export const toServerAttachment = (attachment: AttachedFile): ServerQueueAttachmentInput => {
     const input: ServerQueueAttachmentInput = {
-        id: attachment.id,
+        id: attachment.videoFrameState === 'cleared' ? CLEARED_FRAMES + attachment.id : attachment.id,
         filename: attachment.filename,
         mimeType: attachment.mimeType,
         size: attachment.size,

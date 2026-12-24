@@ -45,6 +45,7 @@ function Probe({ target, model, pinned = false, btwModel }: Props) {
         isBtwActive: btw, btwComposerSessionId: btw ? identity.sessionId : null,
         activeRuntimeKey: identity.runtimeKey, chatDraftIdentity: identity,
         currentDirectory: identity.directory, currentSessionDirectoryForSync: identity.directory,
+        inputMode: 'normal' as const,
         snippetDirectory: identity.directory, newSessionDraftOpen: false,
         attachedFiles: useDraftAttachedFiles(identity),
     };
@@ -180,6 +181,26 @@ test('a pinned composer checks its own attachments independently of the main sel
     show(a, 'notes', b, { pinned: true });
     attach();
     expect(warnings.length).toBe(1);
+});
+
+test('only a local clip for an image model replaces the path warning with frame review', () => {
+    show(a, 'image');
+    act(() => {
+        const file = new File(['video'], 'clip.mp4', { type: 'video/mp4' });
+        useInputStore.getState().setAttachedFiles([{
+            id: 'picked', source: 'local', file, filename: file.name, size: file.size, mimeType: file.type, dataUrl: '', saveOnSend: true,
+        }]);
+        composerText.set(clip);
+    });
+    expect(warnings).toEqual([]);
+    show(a, 'text');
+    expect(warnings).toHaveLength(1);
+    show(a, 'video');
+    expect(warnings).toHaveLength(1);
+    const [local] = useInputStore.getState().attachedFiles;
+    act(() => useInputStore.getState().setAttachedFiles([{ ...local, source: 'vscode', dataUrl: 'file:///repo/clip.mp4' }]));
+    show(a, 'image');
+    expect(warnings).toHaveLength(2);
 });
 
 test('a cited clip is rechecked when its size or the provider changes', () => {

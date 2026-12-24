@@ -1,13 +1,18 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 import { installHookTestDom } from '@/components/session/sidebar/test-utils/testDom';
 import { useConnectionRecoveryStore } from '@/components/connection/connectionRecovery';
 import { getChatDraftIdentityKey, readChatDraft, writeChatDraft, type ChatDraftIdentity } from '@/lib/chatDraftPersistence';
+import * as metadata from '@/lib/video/metadata';
 import { useHeldQueuedSendRestore } from '@/hooks/useHeldQueuedSendRestore';
 import { useHeldQueuedSendStore } from '@/stores/useHeldQueuedSendStore';
 import { useInputStore } from '@/sync/input-store';
+import { useConfigStore } from '@/stores/useConfigStore';
+import { attachedFilesForModel } from '@/sync/model-attachment-paths';
+import { serverAttachmentSchema, toAttachedFile, toServerAttachment } from '@/stores/messageQueueAttachments';
+import { saveAttachmentsHeldForSend } from './saveAttachmentsHeldForSend';
 import { attachmentsCitedIn } from '@/lib/attachmentIdentity';
 import { narrationFixture } from './videoNarration.test-utils';
 import { createComposerText } from '../state/composerText';
@@ -399,6 +404,44 @@ describe('queueing while another session opens during a mention read', () => {
 });
 
 describe('editing a queued message', () => {
+    for (const restore of ['Edit', 'failed delivery']) test(`${restore} preserves the chosen pins and explicit clears after queue serialization`, async () => {
+        const f = narrationFixture(getChatDraftIdentityKey(sessionA.identity), ['picked.mp4', 'cleared.mp4']);
+        const probe = spyOn(metadata, 'probeVideoMetadata').mockResolvedValue({ sizeBytes: 4, duration: 122 });
+        const input = useInputStore.getState();
+        const model = { providerID: 'test', modelID: 'vision' };
+        const content = 'Watch [picked.mp4] [cleared.mp4]';
+        const frames = [350, 1210].map(ms => ({ ms, pinned: ms === 1210, url: 'data:image/jpeg;base64,AA==' }));
+        try {
+            useConfigStore.setState({ getModelMetadata: () => ({ id: 'vision', providerId: 'test', modalities: { input: ['text', 'image'] } }) });
+            input.setAttachedFiles(f.clips.map(clip => ({ ...clip, dataUrl: 'data:video/mp4;base64,Y2xpcA==' })));
+            input.setVideoFrames(f.clips[0], { count: 2, frames });
+            input.setVideoFrames(f.clips[1], { count: 'pins', frames: [] });
+            const save = () => saveAttachmentsHeldForSend(sessionA.identity, '/repo', input.getAttachedFiles(), key => key, ['text', 'image']);
+            expect(await save()).toBe('saved');
+            const projected = await attachedFilesForModel(model, input.getAttachedFiles(), '/repo', () => true);
+            const attachments = projected.map(file => toAttachedFile(serverAttachmentSchema.parse(toServerAttachment(file))));
+            expect(attachments).toHaveLength(4);
+            input.clearAttachedFiles();
+            const message = { id: 'msg_1', content, text: content, createdAt: 0, attachments };
+            if (restore === 'Edit') {
+                takenForEdit = message;
+                await act(async () => { queueActions.handleQueuedMessageEdit('msg_1'); });
+                expect(composerMessage).toBe(`question in A\n\n${content}`);
+            } else {
+                act(() => queueActions.restoreQueuedToDraft([message], sessionA.identity.runtimeKey));
+                expect(restoredDrafts.at(-1)?.text).toBe(content);
+            }
+            const restored = input.getAttachedFiles();
+            expect(restored.map(item => item.filename)).toEqual(['picked.mp4', 'cleared.mp4']);
+            expect(restored.map(item => item.mimeType)).toEqual(['video/mp4', 'video/mp4']);
+            expect(restored[0].videoFrames?.frames).toEqual(frames);
+            expect(restored[1].videoFrameState).toBe('cleared');
+            expect(await save()).toBe('saved');
+            const again = await attachedFilesForModel(model, input.getAttachedFiles(), '/repo', () => true);
+            expect(again.filter(item => item.mimeType === 'image/jpeg')).toHaveLength(2);
+        } finally { probe.mockRestore(); f.restore(); }
+    });
+
     const editQueued = async (content: string, context?: QueuedMessage['context']) => {
         takenForEdit = { id: 'msg_1', content, text: content, createdAt: 0, context };
         await act(async () => {

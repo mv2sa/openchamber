@@ -20,7 +20,7 @@ import type { SubmitOptions } from './chatInputProps';
 import React from 'react';
 import { useUIStore } from '@/stores/useUIStore';
 import { useMessageQueueStore, type QueuedContextPart, type QueuedMessage, type QueuedMessageGoal } from '@/stores/messageQueueStore';
-import { withOriginalAttachment } from '@/stores/messageQueueAttachments';
+import { restoreQueuedAttachments } from '@/stores/messageQueueAttachments';
 import { useSessionGoalArmStore } from '@/stores/useSessionGoalArmStore';
 import { holdForDraft, takeOwnPendingParts } from '@/stores/useHeldQueuedSendStore';
 import { useSelectionStore } from '@/sync/selection-store';
@@ -468,10 +468,11 @@ export function useComposerQueueActions({
             inlineDraftTarget,
             updateReferences: (update: Parameters<typeof updateLinkedReferencesFor>[1]) => updateLinkedReferencesFor(chatDraftIdentity, update),
         };
-        const texts = messages.map((queued) => withMissingCitations(restoreSharedPageLinks(queued.content, queued.context), queued.attachments ?? [])).filter(Boolean);
+        const restored = messages.map(queued => ({ queued, attachments: restoreQueuedAttachments(queued.attachments ?? []) }));
+        const texts = restored.map(({ queued, attachments }) => withMissingCitations(restoreSharedPageLinks(queued.content, queued.context), attachments)).filter(Boolean);
         if (texts.length > 0) restoreDraft(chatDraftIdentity, texts.join('\n\n'), new Set());
-        for (const queued of messages) {
-            useInputStore.getState().restoreAttachedFiles((queued.attachments ?? []).map(withOriginalAttachment), chatDraftIdentity);
+        for (const { queued, attachments } of restored) {
+            useInputStore.getState().restoreAttachedFiles(attachments, chatDraftIdentity);
             const context = queued.context ?? [];
             restoreQueuedContext(context.filter((part) => part.kind !== 'synthetic'), owner);
             holdForDraft(chatDraftIdentity, {
@@ -491,11 +492,12 @@ export function useComposerQueueActions({
                 restoreQueuedToDraft([queued], editRuntimeKey);
                 return;
             }
-            if (queued.attachments && queued.attachments.length > 0) {
+            const attachments = restoreQueuedAttachments(queued.attachments ?? []);
+            if (attachments.length > 0) {
                 const currentAttachments = useInputStore.getState().attachedFiles;
-                useInputStore.getState().setAttachedFiles([...currentAttachments, ...queued.attachments.map(withOriginalAttachment)]);
+                useInputStore.getState().setAttachedFiles([...currentAttachments, ...attachments]);
             }
-            const queuedText = withMissingCitations(restoreSharedPageLinks(queued.content, queued.context), queued.attachments ?? []);
+            const queuedText = withMissingCitations(restoreSharedPageLinks(queued.content, queued.context), attachments);
             const draft = getCurrentInputSnapshot().message.replace(/\s+$/, '');
             setMessage(draft.trim() ? `${draft}\n\n${queuedText}` : queuedText);
             if (queued.goal) useSessionGoalArmStore.getState().setArmed(true, queued.goal.objective ?? null);

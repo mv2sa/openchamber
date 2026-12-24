@@ -73,9 +73,12 @@ export function captureFrame(video: HTMLVideoElement, ms: number, pinned: boolea
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
     canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
-    const context = canvas.getContext('2d');
+    const context = canvas.getContext('2d', { willReadFrequently: true });
     if (!context) throw new Error('Canvas unavailable');
     context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    if (!context.getImageData(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 1, 1).data[3]) {
+        throw new Error('Video frame was not painted');
+    }
     const url = canvas.toDataURL('image/jpeg', 0.85);
     if (!url.startsWith('data:image/jpeg;base64,')) throw new Error('JPEG encoding unavailable');
     return { ms, pinned, url };
@@ -87,7 +90,9 @@ export function extractFrames(src: string, times: number[], signal: AbortSignal)
         signal.throwIfAborted();
         const video = document.createElement('video');
         const frames: Frame[] = [];
+        let cancelRetry: (() => void) | undefined;
         const finish = (error?: Error) => {
+            cancelRetry?.();
             cancelTimeout();
             signal.removeEventListener('abort', fail);
             video.onloadedmetadata = video.onseeked = video.onerror = null;
@@ -109,12 +114,29 @@ export function extractFrames(src: string, times: number[], signal: AbortSignal)
         video.preload = 'auto';
         video.crossOrigin = 'anonymous';
         video.onloadedmetadata = seek;
-        video.onseeked = () => {
+        const capture = (attempt: number) => {
             try {
                 frames.push(captureFrame(video, times[frames.length], false));
                 seek();
-            } catch (error) { finish(error instanceof Error ? error : new Error('Frame capture failed')); }
+            } catch (error) {
+                if (attempt >= 2) return finish(error instanceof Error ? error : new Error('Frame capture failed'));
+                let waiting = true;
+                const retry = () => {
+                    if (!waiting) return;
+                    cancelRetry?.();
+                    cancelRetry = undefined;
+                    capture(attempt + 1);
+                };
+                const callback = video.requestVideoFrameCallback?.(retry);
+                const clear = afterDelay(100 * (attempt + 1), retry);
+                cancelRetry = () => {
+                    waiting = false;
+                    clear();
+                    if (callback !== undefined) video.cancelVideoFrameCallback(callback);
+                };
+            }
         };
+        video.onseeked = () => capture(0);
         video.onerror = fail;
         video.src = src;
     });

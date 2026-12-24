@@ -6,6 +6,7 @@ import { useI18n } from '@/lib/i18n';
 import { captureFrame, FRAME_LIMIT, frameTarget, frameTime, pinFrame, pinnedFrameAt, type Frame, type FrameSelection } from '@/lib/video/keyframes';
 import { useVideoFramePicker } from '@/hooks/useVideoFramePicker';
 import { useInputStore } from '@/sync/input-store';
+import { useFramesPending } from '@/hooks/useAutoVideoFrames';
 import type { VideoFilmstrip } from './types';
 
 type Clip = { id: string; file: File };
@@ -136,8 +137,11 @@ function Picker({ player, clip, initial, close }: { player: Player; clip: Clip; 
 }
 
 export function FrameFooter({ player, strip, close }: { player: Player; strip: VideoFilmstrip; close: () => void }) {
+    const { t } = useI18n();
     const file = useInputStore(state => 'id' in strip
         ? state.attachedFiles.find(item => item.id === strip.id && item.file === strip.file) : undefined);
+    const pending = useFramesPending(file);
     if ('frames' in strip) return <Scrubber player={player} frames={strip.frames} />;
+    if (pending) return <p role="status" className="p-2 text-center typography-meta">{t('chat.frames.preparing')}</p>;
     return file ? <Picker key={file.id} player={player} clip={strip} initial={file.videoFrames} close={close} /> : null;
 }

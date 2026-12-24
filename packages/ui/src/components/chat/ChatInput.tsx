@@ -41,7 +41,7 @@ import { useComposerMentionPaths } from './composer/input/useComposerMentionPath
 import { useComposerMobileActions } from './composer/input/useComposerMobileActions';
 import { useComposerMobilePanels } from './composer/input/useComposerMobilePanels';
 import { useComposerMobileShell } from './composer/input/useComposerMobileShell';
-import { useComposerParallelRun } from './composer/input/useComposerParallelRun';
+import { useComposerParallelRun, useComposerParallelState } from './composer/input/useComposerParallelRun';
 import { useComposerPaste } from './composer/input/useComposerPaste';
 import { useComposerPermissionSettings } from './composer/input/useComposerPermissionSettings';
 import { useComposerPreferences } from './composer/input/useComposerPreferences';
@@ -90,7 +90,9 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     const attachmentPreview = useComposerAttachmentPreview();
     useComposerGitStatus(sessionScope.currentDirectory, runtime.runtimeGit);
     const reviewFlow = useComposerReviewFlow({ sessionScope });
-    const attachmentModel = sessionScope.isBtwActive ? selection.btwModelMetadata : selection.currentModelMetadata;
+    const parallel = useComposerParallelState({ preferences, sessionScope, draftText });
+    const attachmentModel = parallel.isActive ? parallel.frameModel
+        : sessionScope.isBtwActive ? selection.btwModelMetadata : selection.currentModelMetadata;
     const language = useComposerLanguage({
         model: attachmentModel,
         selection, sessionScope, column, i18n, draftText, editorState, attachmentWork, preferences,
@@ -112,13 +114,16 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
         dictationState, sessionScope, inlineContext, historySearchState, draftText, editorState, column,
         autocompleteState,
     });
-    useComposerAttachmentCompatibility({ selection, sessionScope, column, inlineContext, draftText, i18n });
+    const attachmentInputs = useComposerAttachmentCompatibility({
+        selection: parallel.isActive ? { ...selection, currentModelMetadata: attachmentModel } : selection,
+        sessionScope, column, inlineContext, draftText, i18n,
+    });
     const sessionLifecycle = useComposerSessionLifecycle({
         sessionScope, draftHistory, column, editorState, mobilePanels, draftText, preferences,
         selection,
     });
     const parallelRun = useComposerParallelRun({
-        preferences, expansion, sessionScope, draftText, largePasteState, mobileShell,
+        parallel, expansion, sessionScope, draftText, largePasteState, mobileShell,
     });
     const sendAvailability = useComposerSendAvailability({
         draftText, editorState, sessionScope, inlineContext, queueState, sessionLifecycle,
@@ -182,6 +187,8 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
         return command !== null && findMagicPromptCommand(command.name) !== null;
     });
     const rows = useComposerRows({
+        attachmentInputs,
+        otherVariantText: parallel.state?.variants.filter((_, index) => index !== parallel.state?.active).map(variant => variant.text).join('\n'),
         props, draftText, editorState, i18n, preferences, mobileShell, inlineContext, referenceActions,
         sendAvailability, sessionScope, queueState, draftTarget, selection, queueActions: sending,
         sessionLifecycle, editorActions, referencePicker,

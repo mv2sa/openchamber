@@ -61,6 +61,20 @@ const countParallelRuns = (state: ParallelComposerState): number => (
   state.variants.reduce((total, variant) => total + variant.models.reduce((sum, model) => sum + model.count, 0), 0)
 );
 
+function parallelInputs(variants: ParallelVariant[]) {
+  const { getModelMetadata } = useConfigStore.getState();
+  const targets = variants.flatMap(variant => variant.models.map(({ providerID, modelID }) => {
+    const model = getModelMetadata(providerID, modelID);
+    return { model, inputs: directAttachmentInputs(model) };
+  }));
+  const frames = targets.find(({ inputs }) => inputs.includes('image') && !inputs.includes('video'));
+  return {
+    media: targets.flatMap(target => target.inputs),
+    frameModel: (frames ?? targets.find(({ inputs }) => inputs.includes('image')) ?? targets[0])?.model,
+    frameInputs: frames?.inputs ?? [],
+  };
+}
+
 export function useParallelComposer(input: {
   enabled: boolean;
   draftOpen: boolean;
@@ -213,10 +227,8 @@ export function useParallelComposer(input: {
     setIsLaunching(true);
     const draftKey = useInputStore.getState().attachmentDraftKey;
     const isLaunchRuntime = captureRuntimeInstance();
-    const { getModelMetadata } = useConfigStore.getState();
-    const inputs = variants.flatMap(({ models }) => models.flatMap(({ providerID, modelID }) =>
-      directAttachmentInputs(getModelMetadata(providerID, modelID))));
-    const held = await saveAttachmentsHeldForSend(null, projectPath, cited, t, inputs, inputMode, composerText);
+    const { media, frameInputs } = parallelInputs(variants);
+    const held = await saveAttachmentsHeldForSend(null, projectPath, cited, t, media, inputMode, composerText, undefined, frameInputs);
     if (held === 'stopped' || !isLaunchRuntime() || useInputStore.getState().attachmentDraftKey !== draftKey) {
       setIsLaunching(false);
       return;
@@ -272,6 +284,7 @@ export function useParallelComposer(input: {
 
   return {
     state,
+    frameModel: state ? parallelInputs(state.variants).frameModel : undefined,
     isActive: state !== null,
     isLaunching,
     runCount: state ? countParallelRuns(state) : 0,

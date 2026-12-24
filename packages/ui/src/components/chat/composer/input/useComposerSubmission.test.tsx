@@ -7,6 +7,8 @@ import { OpenCode } from '@opencode/client';
 import { Capacitor } from '@capacitor/core';
 import * as nativeVideo from '@/lib/video/nativeTranscode';
 import * as metadata from '@/lib/video/metadata';
+import * as keyframes from '@/lib/video/keyframes';
+import { filesForModel } from '@/sync/model-attachment-paths';
 import { installHookTestDom } from '@/components/session/sidebar/test-utils/testDom';
 import { useConnectionRecoveryStore } from '@/components/connection/connectionRecovery';
 import { I18nProvider } from '@/lib/i18n';
@@ -985,6 +987,49 @@ describe('useComposerSubmission overlapping send (#8939)', () => {
             }
         });
     }
+
+    test('a mixed parallel launch waits for the image model and retains direct video for its sibling', async () => {
+        const f = narrationFixture(getChatDraftIdentityKey({ runtimeKey: getRuntimeKey(), directory: DIR, sessionId: PARENT_ID }));
+        const projects = useProjectsStore.getState();
+        const launch = spyOn(useMultiRunStore.getState(), 'createMultiRun').mockResolvedValue(null);
+        const error = spyOn(toast, 'error').mockReturnValue('failed');
+        const probe = spyOn(metadata, 'probeVideoMetadata').mockResolvedValue({ sizeBytes: 4, duration: 122 });
+        const started = deferred<void>();
+        const release = deferred<void>();
+        const capture = spyOn(keyframes, 'extractFrames').mockImplementation(async (_, times) => {
+            started.resolve();
+            await release.promise;
+            return times.map(ms => ({ ms, pinned: false, url: 'data:image/jpeg;base64,AA==' }));
+        });
+        try {
+            useProjectsStore.setState({ projects: [{ id: 'project', path: DIR }], activeProjectId: 'project' });
+            useConfigStore.setState({ currentProviderId: 'opencode', currentModelId: 'watch', getModelMetadata: (providerId, id) => ({
+                providerId, id, modalities: { input: id === 'watch' ? ['text', 'image', 'video'] : ['text', 'image'] },
+            }) });
+            renderProbe({ text: 'Watch [clip.mp4]', sessionPhase: 'idle', uploadTarget: 'parallel' });
+            act(() => parallelComposer.enter());
+            act(() => parallelComposer.addModel({ providerID: 'other', modelID: 'vision' }));
+            expect(parallelComposer.frameModel?.id).toBe('vision');
+            await act(async () => {
+                const sending = submission.handleSubmit();
+                await started.promise;
+                expect(launch).not.toHaveBeenCalled();
+                expect(f.write).not.toHaveBeenCalled();
+                release.resolve();
+                await sending;
+            });
+            const files = launch.mock.calls[0][0].files ?? [];
+            const watch = await filesForModel({ providerID: 'opencode', modelID: 'watch' }, files, DIR, () => true);
+            const vision = await filesForModel({ providerID: 'other', modelID: 'vision' }, files, DIR, () => true);
+            expect(watch.map(file => file.mime)).toEqual(['video/mp4', 'text/plain']);
+            expect(vision.filter(file => file.mime === 'image/jpeg')).toHaveLength(12);
+            expect(vision.some(file => file.mime === 'video/mp4')).toBe(false);
+            expect(f.write).toHaveBeenCalledTimes(1);
+        } finally {
+            capture.mockRestore(); probe.mockRestore(); launch.mockRestore(); error.mockRestore(); f.restore();
+            useProjectsStore.setState(projects, true);
+        }
+    });
 
     for (const uploadTarget of ['btw', 'parallel'] as const) {
         test(`${uploadTarget} keeps small media for the receiving model even when the parent only accepts text`, async () => {

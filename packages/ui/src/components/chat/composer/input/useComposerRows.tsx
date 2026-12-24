@@ -19,6 +19,7 @@ import React from 'react';
 import { getChatDraftIdentityKey } from '@/lib/chatDraftPersistence';
 import { AttachmentUploadStrip } from './AttachmentUploadStrip';
 import { VideoNarrationRows } from './VideoNarrationRows';
+import { VideoFrameNotices } from './VideoFrameNotices';
 import { AttachmentDownscaleRow } from './AttachmentDownscaleRow';
 import { QueuedMessagesStrip } from '../../QueuedMessagesStrip';
 import { AutoReviewStrip } from '../../AutoReviewStrip';
@@ -44,6 +45,8 @@ import { MemoMobileModelButton, MemoMobileEffortButton, MemoMobileAgentButton } 
 const CREATING_SESSION_LINE_DELAY_MS = 300;
 
 type Dependencies = {
+    attachmentInputs: readonly string[];
+    otherVariantText?: string;
     props: Pick<ChatInputProps, 'active'>;
     showAgentStatus: boolean;
     isLocalPrompt: boolean;
@@ -52,7 +55,7 @@ type Dependencies = {
     i18n: Pick<ReturnType<typeof useI18n>, 't'>;
     preferences: Pick<ReturnType<typeof useComposerPreferences>, 'isMobile' | 'chatInputRadius'>;
     mobileShell: Pick<ReturnType<typeof useComposerMobileShell>, 'mobileComposerExpanded' | 'mobileShell'>;
-    inlineContext: Pick<ReturnType<typeof useComposerInlineContext>, 'hasDrafts' | 'inlineDraftTarget'>;
+    inlineContext: Pick<ReturnType<typeof useComposerInlineContext>, 'hasDrafts' | 'inlineDraftTarget' | 'attachmentsToSend'>;
     referenceActions: Pick<ReturnType<typeof useComposerReferenceActions>, 'openAttachmentByName'>;
     sendAvailability: Pick<ReturnType<typeof useComposerSendAvailability>, 'hasContent' | 'pendingFirstSend' | 'isPageWaiting' | 'videoOffer'>;
     sessionScope: Pick<ReturnType<typeof useComposerSessionScope>, 'attachedFiles' | 'chatDraftIdentity' | 'newSessionDraftOpen' | 'newSessionDraft' | 'isBtwActive' | 'isBtwPanelVisible' | 'hasPendingForm' | 'currentSessionId' | 'currentSessionDirectoryForSync' | 'currentDirectory' | 'setReviewDialogOpen' | 'sessionFolder' | 'trustPausedDirectory' | 'btwComposerSessionId' | 'inputMode'>;
@@ -66,6 +69,7 @@ type Dependencies = {
 };
 
 export function useComposerRows({
+    attachmentInputs, otherVariantText,
     props, showAgentStatus, isLocalPrompt, draftText, editorState, i18n, preferences, mobileShell: mobile, inlineContext, referenceActions,
     sendAvailability, sessionScope, queueState, draftTarget, selection, queueActions, sessionLifecycle,
     editorActions, referencePicker,
@@ -244,9 +248,12 @@ export function useComposerRows({
             {reviewHintRow}
             {suggestionRow}
             {videoOffer && <AttachmentDownscaleRow offer={videoOffer} isMobile={isMobile} radius={preferences.chatInputRadius} />}
-            {inputMode === 'normal' && sessionScope.attachedFiles.length > 0 && (
+            {inputMode === 'normal' && sessionScope.attachedFiles.length > 0 && <>
+                <VideoFrameNotices files={sessionScope.attachedFiles} text={draftText.composerText} draftKey={draftKey}
+                    inputs={attachmentInputs} otherVariantText={otherVariantText}
+                    attachmentsToSend={inlineContext.attachmentsToSend} open={openAttachmentByName} />
                 <VideoNarrationRows files={sessionScope.attachedFiles} text={draftText.composerText} draftKey={draftKey} />
-            )}
+            </>}
             <AttachmentUploadStrip draftKey={draftKey} isMobile={isMobile} />
         </>
     );

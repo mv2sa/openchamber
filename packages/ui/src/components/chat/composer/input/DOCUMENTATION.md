@@ -158,9 +158,19 @@ preferences are inputs to these owners.
   the reason, never the model.
 - A click on a video chip plays the held `File`, which works before the upload
   has a data URL. The preview drops that file once its close finishes.
-  When an image model will receive a path, the chip opens the frame picker
-  in the viewer. Only the chip shows the current count in the draft. Each
-  edit belongs to that attachment ID and file. Closing stops pending work.
+  When the model takes images and its API cannot take video, a cited local
+  clip starts Auto on the device. The notice and chip show the current
+  count and open the same viewer. Send and Queue wait for that selection
+  even if the viewer never opens. A failed selection stops submission until
+  the user chooses frames or chooses the path only. Neither action enables
+  transcription or compression. A direct-video model over its size limit
+  keeps the size warning and manual picker.
+  A manual edit or an explicit clear wins over automatic work on the same
+  clip across draft revisits and model changes. The viewer waits for Auto
+  before making its own editable copy. Closing cancels only viewer edits.
+  In a parallel run, any image-only recipient enables the frame picker and
+  automatic preparation. A sibling that accepts video still receives the
+  original. The combined input list controls retention of the original bytes.
 - Mentioned documents and images convert at send or queue time because later
   queue delivery cannot read those sources. Queue capture resolves confirmed
   mentions, snippets and context against what the user saw when typing.

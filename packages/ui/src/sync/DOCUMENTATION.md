@@ -381,6 +381,18 @@ for a specific send, queue entry or parallel run. Only a model that accepts
 images and needs the video as a path receives the JPEGs. The path note lists
 their timestamps in image order and marks pins as user-selected. Other models
 receive the usual file and path or path alone.
+Automatic preparation publishes only to the original attachment object in
+its owning draft. A cleared selection and a failed capture both have no
+images. Keep those states distinct: clearing authorizes a path-only send,
+while failure still requires a choice. Neither state restarts extraction
+just because the user changes models or reopens the draft.
+Queue Edit and failed delivery fold generated JPEGs back into their video
+before rebuilding citations. Their timestamps and pin markers reconstruct
+the selection. For a path-only original, remove the old group line before
+the next send generates a new one. The queue preserves only known fields,
+so a cleared selection uses the `oc-frames-cleared:` prefix on the queue
+attachment ID. The UI strips the prefix when reading the attachment. The
+filename, file bytes and original attachment ID stay unchanged in the draft.
 
 Browsers can label TypeScript files as `video/mp2t`. Intake checks for text before applying the larger video limit. Text above 10 MiB stays on disk or waits for Send.
 

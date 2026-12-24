@@ -7,7 +7,8 @@ import type { useI18n } from '@/lib/i18n';
 import React from 'react';
 import { getChatDraftIdentityKey } from '@/lib/chatDraftPersistence';
 import { getUnsupportedAttachmentInputs, shownAttachments, type AttachmentInputModality } from '@/sync/attachment-files';
-import { canDeliverVideoDirectly, isDirectVideoModel, MAX_DIRECT_VIDEO_BYTES } from '@/sync/model-attachment-paths';
+import { canDeliverVideoDirectly, directAttachmentInputs, isDirectVideoModel, MAX_DIRECT_VIDEO_BYTES } from '@/sync/model-attachment-paths';
+import { autoFrameSource } from '../attachments/autoVideoFrames';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { toast } from '@/components/ui';
 import { useComposerTextEffect } from '../state/composerText';
@@ -17,7 +18,7 @@ type CheckedDraft = { modelKey: string; modalitySignature: string; attachmentSiz
 
 type Dependencies = {
     selection: Pick<ReturnType<typeof useComposerSelection>, 'currentModelMetadata' | 'btwModelMetadata'>;
-    sessionScope: Pick<ReturnType<typeof useComposerSessionScope>, 'attachedFiles' | 'chatDraftIdentity' | 'currentSessionId' | 'isBtwActive'>;
+    sessionScope: Pick<ReturnType<typeof useComposerSessionScope>, 'attachedFiles' | 'chatDraftIdentity' | 'currentSessionId' | 'isBtwActive' | 'inputMode'>;
     column: Pick<ReturnType<typeof useComposerColumn>, 'columnPinned'>;
     inlineContext: Pick<ReturnType<typeof useComposerInlineContext>, 'attachmentsToSend' | 'inlineDrafts'>;
     draftText: Pick<ReturnType<typeof useComposerDraftText>, 'composerText'>;
@@ -27,19 +28,27 @@ type Dependencies = {
 export function useComposerAttachmentCompatibility({
     selection, sessionScope, column, inlineContext, draftText, i18n,
 }: Dependencies) {
-    const { attachedFiles, chatDraftIdentity, currentSessionId, isBtwActive } = sessionScope;
+    const { attachedFiles, chatDraftIdentity, currentSessionId, isBtwActive, inputMode } = sessionScope;
     const model = isBtwActive ? selection.btwModelMetadata : selection.currentModelMetadata;
     const { attachmentsToSend, inlineDrafts } = inlineContext;
     const { t } = i18n;
     const draftKey = chatDraftIdentity ? getChatDraftIdentityKey(chatDraftIdentity) : '';
     const checkedDrafts = React.useRef(new Map<string, CheckedDraft>());
+    const videoWarning = React.useRef<{ id: string | number; clips: Set<string> } | null>(null);
     const selectionMatches = useSessionUIStore((state) => column.columnPinned || isBtwActive || state.currentSessionId === currentSessionId);
+    const inputs = React.useMemo(() => selectionMatches && inputMode === 'normal' ? directAttachmentInputs(model) : [],
+        [selectionMatches, model, inputMode]);
 
     useComposerTextEffect(draftText.composerText, (text) => {
         if (!selectionMatches) return;
         const checked = checkedDrafts.current;
         const cited = attachedFiles.length ? attachmentsToSend(text) : [];
         const files = cited.length > 1 ? shownAttachments(cited) : cited;
+        const warning = videoWarning.current;
+        if (warning && files.some(file => warning.clips.has(file.id) && autoFrameSource(file, inputs))) {
+            toast.dismiss(warning.id);
+            videoWarning.current = null;
+        }
         if (!files.length) {
             checked.delete(draftKey);
             return;
@@ -90,7 +99,8 @@ export function useComposerAttachmentCompatibility({
             }), { id: `video-over-limit:${modelKey}` });
         }
 
-        const incompatibleFiles = unsupported.filter((entry) => entry.modality !== 'image' && !isOversizedVideo(entry));
+        const incompatibleFiles = unsupported.filter((entry) => entry.modality !== 'image' && !isOversizedVideo(entry)
+            && !(entry.modality === 'video' && autoFrameSource(entry.attachment, inputs)));
         if (incompatibleFiles.length === 0) return;
 
         const unsupportedModalities = Array.from(new Set(incompatibleFiles.map(({ modality }) => modality)));
@@ -101,10 +111,15 @@ export function useComposerAttachmentCompatibility({
             audio: t('chat.modelControls.modality.audio'),
             video: t('chat.modelControls.modality.video'),
         };
-        toast.info(t('chat.chatInput.toast.unsupportedAttachmentModalities', {
+        const warningId = toast.info(t('chat.chatInput.toast.unsupportedAttachmentModalities', {
             model: modelName,
             modalities: unsupportedModalities.map((modality) => modalityLabels[modality]).join(', '),
             files: summarize(incompatibleFiles.map(({ attachment }) => attachment.filename)),
         }), { id: `attachment-modalities:${modelKey}` });
-    }, [selectionMatches, draftKey, attachedFiles, attachmentsToSend, inlineDrafts, model, t]);
+        if (unsupportedModalities.includes('video')) {
+            const clips = incompatibleFiles.filter(entry => entry.modality === 'video').map(entry => entry.attachment.id);
+            videoWarning.current = { id: warningId, clips: new Set(clips) };
+        }
+    }, [selectionMatches, draftKey, attachedFiles, attachmentsToSend, inlineDrafts, model, inputs, t]);
+    return inputs;
 }

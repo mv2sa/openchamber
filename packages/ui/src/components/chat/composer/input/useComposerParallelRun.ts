@@ -18,23 +18,25 @@ type Dependencies = {
     mobileShell: Pick<ReturnType<typeof useComposerMobileShell>, 'mobileComposerExpanded'>;
 };
 
-export function useComposerParallelRun({
-    preferences, expansion, sessionScope, draftText, largePasteState, mobileShell,
-}: Dependencies) {
-    const { isMobile } = preferences;
-    const { isExpandedInput } = expansion;
-    const { isBtwActive, newSessionDraftOpen, newSessionDraft } = sessionScope;
-    const { composerText, setMessage } = draftText;
-    const { largeTextPasteGesture } = largePasteState;
-    const { mobileComposerExpanded } = mobileShell;
-
-    const parallel = useParallelComposer({
-        enabled: !isMobile && !isBtwActive,
+export function useComposerParallelState({ preferences, sessionScope, draftText }: Pick<Dependencies, 'preferences' | 'sessionScope' | 'draftText'>) {
+    const { newSessionDraftOpen, newSessionDraft } = sessionScope;
+    return useParallelComposer({
+        enabled: !preferences.isMobile && !sessionScope.isBtwActive,
         draftOpen: newSessionDraftOpen && newSessionDraft?.target !== 'chat',
         draftProjectId: newSessionDraft?.selectedProjectId ?? null,
-        text: composerText,
-        setMessage,
+        text: draftText.composerText,
+        setMessage: draftText.setMessage,
     });
+}
+
+export function useComposerParallelRun({
+    parallel, expansion, sessionScope, draftText, largePasteState, mobileShell,
+}: Omit<Dependencies, 'preferences'> & { parallel: ReturnType<typeof useParallelComposer> }) {
+    const { isExpandedInput } = expansion;
+    const { newSessionDraftOpen, newSessionDraft } = sessionScope;
+    const { composerText } = draftText;
+    const { largeTextPasteGesture } = largePasteState;
+    const { mobileComposerExpanded } = mobileShell;
 
     const parallelProjectId = newSessionDraft?.selectedProjectId ?? null;
 

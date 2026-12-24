@@ -12,6 +12,7 @@ export type SessionWorktreeAttachment = {
 
 export interface AttachedFile {
     videoFrames?: import('@/lib/video/keyframes').FrameSelection;
+    videoFrameState?: 'cleared' | 'failed';
     id: string;
     file: File;
     dataUrl: string;

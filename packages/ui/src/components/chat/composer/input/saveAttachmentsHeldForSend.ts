@@ -10,6 +10,7 @@ import { narrationChoice, prepareNarrations, selectedNarrations } from './videoN
 import type { useComposerSessionScope } from './useComposerSessionScope';
 import type { SubmitOptions } from './chatInputProps';
 import type { ComposerText } from '../state/composerText';
+import { autoFrameSource, prepareAutoFrames } from '../attachments/autoVideoFrames';
 
 type Upload = { filename: string; loaded: number; size: number; cancel: () => void; transcribing?: boolean };
 export const useAttachmentUploads = create<ReadonlyMap<string | null, Upload>>(() => new Map());
@@ -42,21 +43,26 @@ export const saveAttachmentsHeldForSend = async (
     inputMode: 'normal' | 'shell' = 'normal',
     composerText?: ComposerText,
     intent?: SubmitOptions['compressedClip'],
+    frameInputs = mediaInputs,
 ): Promise<'none' | 'saved' | 'stopped'> => {
     const isSendCurrent = intent?.isCurrent;
     if (isSendCurrent && !isSendCurrent()) return 'stopped';
     const selected = inputMode === 'normal' ? selectedNarrations(sent) : [];
-    if (!selected.length && !sent.some((file) => file.saveOnSend || file.saveCopyOnSend)) return 'none';
+    const automatic = inputMode === 'normal' ? sent.flatMap(clip => {
+        const source = autoFrameSource(clip, frameInputs);
+        return source && !clip.videoFrames && clip.videoFrameState !== 'cleared' ? [{ clip, source }] : [];
+    }) : [];
+    if (!selected.length && !automatic.length && !sent.some((file) => file.saveOnSend || file.saveCopyOnSend)) return 'none';
     const isCurrentRuntime = captureRuntimeInstance();
     const draftKey = target ? getChatDraftIdentityKey(target) : useInputStore.getState().attachmentDraftKey;
-    if (selected.length && useInputStore.getState().attachmentDraftKey !== draftKey) return 'stopped';
+    if ((selected.length || automatic.length) && useInputStore.getState().attachmentDraftKey !== draftKey) return 'stopped';
     if (useAttachmentUploads.getState().has(draftKey)) return 'stopped';
     const controller = new AbortController();
     const cancel = () => controller.abort();
     const unsubscribeIntent = intent?.onInvalidate(cancel);
-    const preparingVideo = selected.length > 0 || sent.some(file => (file.saveOnSend || file.saveCopyOnSend) && file.mimeType.startsWith('video/'));
+    const preparingVideo = selected.length > 0 || automatic.length > 0 || sent.some(file => (file.saveOnSend || file.saveCopyOnSend) && file.mimeType.startsWith('video/'));
     const unsubscribeText = preparingVideo && !intent ? composerText?.subscribe(cancel) : undefined;
-    const unsubscribeDraft = selected.length || intent ? useInputStore.subscribe(({ attachmentDraftKey }) => {
+    const unsubscribeDraft = selected.length || automatic.length || intent ? useInputStore.subscribe(({ attachmentDraftKey }) => {
         if (attachmentDraftKey !== draftKey || isSendCurrent?.() === false) cancel();
     }) : undefined;
     const unsubscribe = subscribeRuntimeEndpointWillChange(({ previousRuntimeKey, runtimeKey }) => {
@@ -70,6 +76,15 @@ export const saveAttachmentsHeldForSend = async (
     };
     const ids = new Set(sent.map((file) => file.id));
     try {
+        if (automatic.length) {
+            if (automatic.some(({ clip }) => clip.videoFrameState === 'failed')) {
+                toast.error(t('chat.frames.failed'));
+                return 'stopped';
+            }
+            const ready = await Promise.all(automatic.map(({ clip, source }) => prepareAutoFrames(clip, source, draftKey).finished));
+            if (controller.signal.aborted || !isCurrentRuntime() || !ready.every(Boolean)) return 'stopped';
+            if (selected.some(({ clip, destination }) => narrationChoice(clip).getState() !== destination)) return 'stopped';
+        }
         const transcripts = selected.length ? await prepareNarrations(selected, controller.signal, ({ filename }) => {
             const uploads = new Map(useAttachmentUploads.getState());
             uploads.set(draftKey, { filename, loaded: 0, size: 0, cancel, transcribing: true });

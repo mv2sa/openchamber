@@ -6,6 +6,8 @@
 - The viewer toggles the nearest pin less than 100 ms from the playhead, even at the limit. Unpin removes that frame in Pins only. Auto and custom selections keep the image as an ordinary sample so the chosen count and other timestamps stay intact.
 - A `timeupdate` interval can span the entire pin window. While a selection has pins, video frame callbacks also update the button on entry and exit. Browsers without those callbacks still use player time and seek events.
 - One paused decoder seeks to the requested times in sequence. Closing the picker, changing the count, cancellation and the twenty-second deadline release it. A partial batch never replaces a completed selection. Pinning reads the displayed frame directly.
+- Automatic draft selections use the local file, serialize across clips and release the decoder before the next clip starts. The viewer and outgoing message use the same JPEGs. The main player never seeks for automatic extraction.
+- A seek can complete before the decoded image reaches the canvas. Check alpha on a fresh transparent canvas before JPEG encoding, which would flatten missing pixels to black. Opaque black is a valid frame. A missed draw gets two more attempts at the same timestamp on video presentation or a short deadline, then the whole batch fails.
 - A frame step uses the container rate when available and observed playback timing otherwise. A variable-rate track can have different intervals from the average. Without timing information, the half-second controls and native scrubber still work.
 - Frame images are JPEGs up to 1280 pixels on the long edge. Each path note identifies the group in its JPEG filenames so the transcript can match reordered and compacted images without relying on a unique video basename.
 
