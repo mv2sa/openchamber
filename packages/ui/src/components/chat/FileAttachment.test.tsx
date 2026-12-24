@@ -90,6 +90,48 @@ afterAll(async () => {
   browser.close();
 });
 
+for (const mode of ['pins', 'auto', 16] as const) {
+  test(`the viewer can unpin at the limit and only changes the current frame in ${mode} mode`, async () => {
+    const input = useInputStore.getState();
+    const video = document.createElement('video');
+    Object.defineProperties(video, { readyState: { value: 4 }, duration: { value: 10 }, currentTime: { value: 0, writable: true } });
+    const frames = Array.from({ length: 16 }, (_, i) => ({ ms: 500 * (i + 1), pinned: true, url: 'data:image/jpeg;base64,AA==' }));
+    const clip = {
+      id: 'review', file: new File(['video'], 'review.webm'), source: 'local' as const, filename: 'review.webm',
+      mimeType: 'video/webm', size: 5, dataUrl: '', videoFrames: { count: mode, frames },
+    };
+    const seek = (seconds: number) => act(async () => {
+      video.currentTime = seconds;
+      video.dispatchEvent(new Event('seeked'));
+    });
+    const button = (label: string) => [...container.querySelectorAll('button')].find(item => item.textContent === label)!;
+    try {
+      input.setAttachedFiles([clip]);
+      await act(async () => {
+        root.render(<I18nProvider><FrameFooter strip={clip} player={{ current: video }} close={() => root.render(null)} /></I18nProvider>);
+      });
+      expect(button('Pin frame').disabled).toBe(true);
+      await seek(1.5);
+      expect(button('Unpin').disabled).toBe(false);
+      expect(button('Unpin').getAttribute('aria-pressed')).toBe('true');
+      await seek(1.6);
+      expect(button('Pin frame').getAttribute('aria-pressed')).toBe('false');
+      await seek(1.54);
+      await clickChip(button('Unpin'));
+      expect(button('Pin frame').disabled).toBe(false);
+      expect(button('Pin frame').getAttribute('aria-pressed')).toBe('false');
+      await clickChip(button('Done'));
+      expect(useInputStore.getState().attachedFiles[0].videoFrames).toEqual({
+        count: mode, frames: mode === 'pins' ? frames.filter(frame => frame.ms !== 1500)
+          : frames.map(frame => frame.ms === 1500 ? { ...frame, pinned: false } : frame),
+      });
+    } finally {
+      await act(async () => root.render(null));
+      input.setAttachedFiles(input.attachedFiles);
+    }
+  });
+}
+
 test('viewer edits stay local until Done and clearing a selection keeps the recording', async () => {
   const input = useInputStore.getState();
   const recording = new File(['video'], 'review.webm', { type: 'video/webm' });

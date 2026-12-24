@@ -3,7 +3,7 @@ import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
 import { StatusImage } from '@/components/ui/status-image';
 import { useI18n } from '@/lib/i18n';
-import { captureFrame, FRAME_LIMIT, frameTarget, frameTime, pinFrame, type Frame, type FrameSelection } from '@/lib/video/keyframes';
+import { captureFrame, FRAME_LIMIT, frameTarget, frameTime, pinFrame, pinnedFrameAt, type Frame, type FrameSelection } from '@/lib/video/keyframes';
 import { useVideoFramePicker } from '@/hooks/useVideoFramePicker';
 import { useInputStore } from '@/sync/input-store';
 import type { VideoFilmstrip } from './types';
@@ -57,19 +57,30 @@ function Scrubber({ frames, player, remove }: { frames: Frame[]; player: Player;
 
 function Picker({ player, clip, initial, close }: { player: Player; clip: Clip; initial?: FrameSelection; close: () => void }) {
     const { t } = useI18n();
-    const { time, duration, ready, fps, pending, failed, setFailed, choose, selection, setSelection } = useVideoFramePicker(player, clip, initial);
+    const { time, setTime, duration, ready, fps, pending, failed, setFailed, choose, selection, setSelection } = useVideoFramePicker(player, clip, initial);
     const frames = selection?.frames ?? [];
     const pins = frames.filter(frame => frame.pinned);
+    const pinned = Boolean(pinnedFrameAt(pins, time));
     const mode = pending ?? selection?.count ?? 'pins';
     const count = pending === null ? frames.length : frameTarget(mode, duration, pins.length);
 
     const step = (seconds: number) => seek(player, (player.current?.currentTime ?? 0) + seconds);
-    const pin = () => {
+    const togglePin = () => {
         const video = player.current;
         if (!video || video.seeking) return;
         video.pause();
+        const ms = Math.round(video.currentTime * 1000);
+        setTime(ms);
+        const current = pinnedFrameAt(pins, ms);
+        if (current) {
+            setFailed(false);
+            setSelection({ count: mode, frames: mode === 'pins'
+                ? frames.filter(frame => frame !== current)
+                : frames.map(frame => frame === current ? { ...frame, pinned: false } : frame) });
+            return;
+        }
         try {
-            const frame = captureFrame(video, Math.round(video.currentTime * 1000), true);
+            const frame = captureFrame(video, ms, true);
             const next = pinFrame(frames, frame, mode === 'pins' ? FRAME_LIMIT : count);
             setFailed(false);
             setSelection({ count: mode, frames: next });
@@ -97,8 +108,14 @@ function Picker({ player, clip, initial, close }: { player: Player; clip: Clip; 
             </div>
         </div>
         <div className="flex flex-wrap items-center justify-center gap-1">
-            <Button size="sm" variant="outline" onClick={pin} disabled={!ready || pending !== null || pins.length >= FRAME_LIMIT}>
-                <Icon name="pushpin-2" />{t('chat.frames.pin')}
+            <Button size="sm" variant="outline" onClick={togglePin} aria-pressed={pinned}
+                disabled={!ready || pending !== null || (!pinned && pins.length >= FRAME_LIMIT)}>
+                <Icon name="pushpin-2" />
+                <span className="grid">
+                    <span className="col-start-1 row-start-1">{t(pinned ? 'chat.frames.unpin' : 'chat.frames.pin')}</span>
+                    <span aria-hidden="true" className="invisible col-start-1 row-start-1 after:content-[attr(data-label)]"
+                        data-label={t(pinned ? 'chat.frames.pin' : 'chat.frames.unpin')} />
+                </span>
             </Button>
             <Button size="sm" variant="chip" disabled={!duration} aria-pressed={mode === 'auto'} onClick={() => choose('auto')}>{t('chat.frames.auto')}</Button>
             <div dir="ltr" className="flex items-center gap-1" role="group" aria-label={t('chat.frames.extract')}>

@@ -1,7 +1,19 @@
 import { expect, test } from 'bun:test';
-import { frameTarget, frameTime, pinFrame, sampleTimes, type Frame } from './keyframes';
+import { frameTarget, frameTime, pinFrame, pinnedFrameAt, sampleTimes, type Frame } from './keyframes';
 
 const pin = (ms: number): Frame => ({ ms, url: `pin:${ms}`, pinned: true });
+
+test('the nearest pin owns the playhead within the same 100 ms exclusion window as capture', () => {
+    const first = pin(1230), second = pin(1350);
+    const frames = [first, second, { ...pin(1600), pinned: false }];
+    expect(pinnedFrameAt(frames, 1130)).toBeUndefined();
+    expect(pinnedFrameAt(frames, 1131)).toBe(first);
+    expect(pinnedFrameAt(frames, 1290)).toBe(first);
+    expect(pinnedFrameAt(frames, 1291)).toBe(second);
+    expect(pinnedFrameAt(frames, 1449)).toBe(second);
+    expect(pinnedFrameAt(frames, 1450)).toBeUndefined();
+    expect(pinnedFrameAt(frames, 1600)).toBeUndefined();
+});
 
 test('auto covers short and long clips with one frame per five seconds inside the bounds', () => {
     expect([2, 35, 40, 60, 36000].map(duration => sampleTimes(duration, 'auto', []).length)).toEqual([6, 7, 8, 12, 12]);

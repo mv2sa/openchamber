@@ -3,6 +3,8 @@
 ## Frame selection
 
 - Auto aims for one frame every five seconds, between six and twelve. A custom count includes pins and caps at sixteen per clip. Pins take precedence within 100 ms. Short clips can have fewer samples than requested.
+- The viewer toggles the nearest pin less than 100 ms from the playhead, even at the limit. Unpin removes that frame in Pins only. Auto and custom selections keep the image as an ordinary sample so the chosen count and other timestamps stay intact.
+- A `timeupdate` interval can span the entire pin window. While a selection has pins, video frame callbacks also update the button on entry and exit. Browsers without those callbacks still use player time and seek events.
 - One paused decoder seeks to the requested times in sequence. Closing the picker, changing the count, cancellation and the twenty-second deadline release it. A partial batch never replaces a completed selection. Pinning reads the displayed frame directly.
 - A frame step uses the container rate when available and observed playback timing otherwise. A variable-rate track can have different intervals from the average. Without timing information, the half-second controls and native scrubber still work.
 - Frame images are JPEGs up to 1280 pixels on the long edge. Each path note identifies the group in its JPEG filenames so the transcript can match reordered and compacted images without relying on a unique video basename.

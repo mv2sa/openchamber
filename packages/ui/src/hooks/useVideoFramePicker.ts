@@ -1,5 +1,5 @@
 import React from 'react';
-import { extractFrames, sampleTimes, type FrameCount, type FrameSelection } from '@/lib/video/keyframes';
+import { extractFrames, pinnedFrameAt, sampleTimes, type FrameCount, type FrameSelection } from '@/lib/video/keyframes';
 import { probeVideoMetadata } from '@/lib/video/metadata';
 
 export function useVideoFramePicker(
@@ -56,6 +56,22 @@ export function useVideoFramePicker(
 
     React.useEffect(() => {
         const video = player.current;
+        const frames = selection?.frames;
+        if (!video?.requestVideoFrameCallback || !frames?.some(frame => frame.pinned)) return;
+        let previous = pinnedFrameAt(frames, Math.round(video.currentTime * 1000));
+        const trackPin = () => {
+            const ms = Math.round(video.currentTime * 1000);
+            const current = pinnedFrameAt(frames, ms);
+            if (current !== previous) setTime(ms);
+            previous = current;
+            callback = video.requestVideoFrameCallback(trackPin);
+        };
+        let callback = video.requestVideoFrameCallback(trackPin);
+        return () => video.cancelVideoFrameCallback(callback);
+    }, [player, selection]);
+
+    React.useEffect(() => {
+        const video = player.current;
         if (pending === null || !duration || !video?.currentSrc) return;
         const controller = new AbortController();
         const kept = selection?.frames.filter(frame => frame.pinned) ?? [];
@@ -80,5 +96,5 @@ export function useVideoFramePicker(
         setFailed(false);
         setPending(next);
     };
-    return { time, duration, ready, fps, pending, failed, setFailed, choose, selection, setSelection };
+    return { time, setTime, duration, ready, fps, pending, failed, setFailed, choose, selection, setSelection };
 }

@@ -1,6 +1,7 @@
 import { afterDelay } from '@/lib/timing/afterDelay';
 
 export const FRAME_LIMIT = 16;
+const FRAME_GAP_MS = 100;
 export type FrameCount = 'auto' | 'pins' | number;
 export type Frame = { ms: number; pinned: boolean; url: string; inlineImage?: Blob };
 export type FrameSelection = { count: FrameCount; frames: Frame[] };
@@ -16,8 +17,21 @@ export function frameTarget(count: FrameCount, duration: number, pins: number) {
     return Math.min(FRAME_LIMIT, Math.max(target, pins));
 }
 
+export function pinnedFrameAt(frames: Frame[], ms: number): Frame | undefined {
+    let closest: Frame | undefined;
+    let distance = FRAME_GAP_MS;
+    for (const frame of frames) {
+        const gap = Math.abs(frame.ms - ms);
+        if (frame.pinned && gap < distance) {
+            closest = frame;
+            distance = gap;
+        }
+    }
+    return closest;
+}
+
 export function pinFrame(frames: Frame[], pin: Frame, target = FRAME_LIMIT): Frame[] {
-    const rest = frames.filter(frame => Math.abs(frame.ms - pin.ms) >= 100);
+    const rest = frames.filter(frame => Math.abs(frame.ms - pin.ms) >= FRAME_GAP_MS);
     if (rest.length >= target) {
         const samples = rest.filter(frame => !frame.pinned);
         if (samples.length) {
@@ -31,7 +45,7 @@ export function pinFrame(frames: Frame[], pin: Frame, target = FRAME_LIMIT): Fra
 export function sampleTimes(duration: number, count: FrameCount, pins: Frame[], fps?: number) {
     if (!Number.isFinite(duration) || duration <= 0) return [];
     const last = Math.max(0, Math.floor(1000 * duration - (fps ? 500 / fps : 1)));
-    const target = Math.min(frameTarget(count, duration, pins.length), Math.floor(last / 100) + 1,
+    const target = Math.min(frameTarget(count, duration, pins.length), Math.floor(last / FRAME_GAP_MS) + 1,
         fps ? Math.max(1, Math.round(fps * duration)) : FRAME_LIMIT);
     const grid = Array.from({ length: target }, (_, i) => Math.round(last * (target === 1 ? 0.5 : i / (target - 1))));
     for (const pin of pins) {
@@ -39,15 +53,15 @@ export function sampleTimes(duration: number, count: FrameCount, pins: Frame[], 
         const nearest = grid.reduce((a, b) => Math.abs(a - pin.ms) < Math.abs(b - pin.ms) ? a : b);
         grid.splice(grid.indexOf(nearest), 1);
     }
-    const times = grid.filter(ms => pins.every(pin => Math.abs(pin.ms - ms) >= 100));
+    const times = grid.filter(ms => pins.every(pin => Math.abs(pin.ms - ms) >= FRAME_GAP_MS));
     while (times.length + pins.length < target) {
         const sorted = [...times, ...pins.map(pin => pin.ms)].sort((a, b) => a - b);
-        const gaps = [-100, ...sorted, last + 100];
+        const gaps = [-FRAME_GAP_MS, ...sorted, last + FRAME_GAP_MS];
         let best = 0;
         for (let i = 1; i < gaps.length - 1; i++) {
             if (gaps[i + 1] - gaps[i] > gaps[best + 1] - gaps[best]) best = i;
         }
-        if (gaps[best + 1] - gaps[best] < 200) break;
+        if (gaps[best + 1] - gaps[best] < 2 * FRAME_GAP_MS) break;
         times.push(Math.round((gaps[best] + gaps[best + 1]) / 2));
     }
     return times.sort((a, b) => a - b);
