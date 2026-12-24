@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button';
 import { useWaitingBlink } from '@/hooks/useDurationTicker';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
-import type { VideoOffer } from './useComposerFileIntake';
+import type { VideoOffer } from '@/hooks/useComposerVideoOffer';
 
 type Props = {
     offer: VideoOffer;
@@ -15,7 +15,9 @@ export function AttachmentDownscaleRow({ offer, isMobile, radius }: Props) {
     const { t } = useI18n();
     const fraction = useStore(offer.progress);
     const choosing = fraction === null;
-    const blink = useWaitingBlink(!choosing);
+    const needsProject = offer.stage === 'project';
+    const blink = useWaitingBlink(!choosing && !needsProject);
+    const statusColor = needsProject ? 'bg-[var(--status-warning)]' : 'bg-[var(--status-info)]';
     const { file, target, attachOriginal, compress, cancel } = offer;
     const limit = target.bytes / (1024 * 1024);
     const filename = <span dir="auto" title={file.name} className="oc-ui-start-align min-w-0 truncate font-mono">{file.name}</span>;
@@ -56,13 +58,15 @@ export function AttachmentDownscaleRow({ offer, isMobile, radius }: Props) {
                 </>
             ) : (
                 <>
-                    <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full bg-[var(--status-info)]', blink)} />
-                    <span role="status" className="max-w-[32%] shrink-0 truncate">{t('chat.downscale.working')}</span>
+                    <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', statusColor, blink)} />
+                    <span role="status" className="max-w-[48%] shrink-0 truncate">
+                        {t(needsProject ? 'chat.chatInput.chooseProject' : offer.stage === 'pending' ? 'chat.downscale.sendQueued' : 'chat.downscale.working')}
+                    </span>
                     {filename}
                     <span dir="auto" className="ms-auto shrink-0 text-muted-foreground tabular-nums">{Math.round(fraction * 100)}%</span>
                     {cancelButton}
                     <div role="progressbar" aria-label={file.name} aria-valuenow={Math.round(fraction * 100)}
-                        className="absolute inset-x-0 bottom-0 h-0.5 origin-left bg-[var(--status-info)] transition-transform duration-100 ease-linear motion-reduce:transition-none rtl:origin-right"
+                        className={cn('absolute inset-x-0 bottom-0 h-0.5 origin-left transition-transform duration-100 ease-linear motion-reduce:transition-none rtl:origin-right', statusColor)}
                         style={{ transform: `scaleX(${fraction})` }} />
                 </>
             )}

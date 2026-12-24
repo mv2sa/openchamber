@@ -38,8 +38,11 @@ import { nodeIdOfLocation } from '@/lib/locations/location';
 import { type ComposerChipTarget } from '../../composer/language/tokenize';
 import { useOpenAttachment } from '../../message/useOpenAttachment';
 import { findAttachmentPart, resolveAttachmentOpenTarget } from '@/lib/messages/attachmentPreview';
+import { canSelectFrames } from '../attachments/videoFilmstrip';
+import type { ModelMetadata } from '@/types';
 
 type Dependencies = {
+    model?: ModelMetadata;
     referenceDrafts: Pick<ReturnType<typeof useComposerReferenceDrafts>, 'setAttachDialogItem' | 'setAttachDialogGuestId' | 'handleGuestAttach' | 'updateLinkedReferences'>;
     sessionScope: Pick<ReturnType<typeof useComposerSessionScope>, 'currentDirectory' | 'attachedFiles' | 'pendingGuestIssue' | 'isBtwActive' | 'consumePendingGuestIssue' | 'currentSessionId' | 'newSessionDraftOpen' | 'newSessionDraft' | 'activeRuntimeKey' | 'pendingComposerReferenceCount'>;
     i18n: Pick<ReturnType<typeof useI18n>, 't'>;
@@ -57,7 +60,7 @@ type Dependencies = {
 
 export function useComposerReferenceActions({
     referenceDrafts, sessionScope, i18n, editorState, draftText, column, language, attachmentPreview,
-    mentionAttachments, fileIntake, referencePicker, referencePickerState, runtime,
+    mentionAttachments, fileIntake, referencePicker, referencePickerState, runtime, model,
 }: Dependencies) {
     const {
         setAttachDialogItem, setAttachDialogGuestId, handleGuestAttach, updateLinkedReferences,
@@ -183,10 +186,14 @@ export function useComposerReferenceActions({
             return;
         }
         const files = sanitizeAttachmentsForSend(attachedFiles).map(file => ({
-            filename: file.filename, mime: file.mimeType, url: file.dataUrl, file: file.file, size: file.size,
+            id: file.id, filename: file.filename, mime: file.mimeType, url: file.dataUrl, file: file.file, size: file.size,
             localPath: file.source === 'local' && file.serverPath === file.agentPath ? file.agentPath : undefined,
         }));
-        const opened = resolveAttachmentOpenTarget(findAttachmentPart(target.filename, files), files);
+        const part = findAttachmentPart(target.filename, files);
+        const opened = resolveAttachmentOpenTarget(part, files);
+        if (part && opened?.kind === 'popup' && opened.popup.video && canSelectFrames(model, part.size)) {
+            opened.popup.filmstrip = { id: part.id, file: part.file };
+        }
         if (opened) openAttachmentTarget(opened);
     };
 

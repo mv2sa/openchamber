@@ -105,6 +105,49 @@ function waitFor(predicate, timeoutMs = 1000) {
 }
 
 describe('DictationStreamManager', () => {
+  it.each([true, false])('holds cumulative acks only for submitted clips (recording: %s)', async (recording) => {
+    const session = new FakeSttSession();
+    session.commit = () => { session.commits++; };
+    const { manager, messages } = createManager(session);
+    await manager.handleStart('clip', FORMAT, { recording });
+    const audioBase64 = loudChunkBase64(16000);
+    const send = (seq) => manager.handleChunk({ dictationId: 'clip', seq, audioBase64 });
+    const lastAck = () => messages.filter(m => m.type === 'ack').at(-1).payload.ackSeq;
+    for (let seq = 0; seq < 56; seq++) send(seq);
+    expect(session.commits).toBe(2);
+    const held = lastAck();
+    if (recording) expect(held).toBeLessThan(55);
+    else expect(held).toBe(55);
+    send(55);
+    await manager.handleStart('clip', FORMAT, { recording });
+    session.emit('committed', { segmentId: 'a' });
+    session.emit('committed', { segmentId: 'b' });
+    session.emit('transcript', { segmentId: 'b', transcript: 'partial', isFinal: false });
+    expect(lastAck()).toBe(held);
+    session.emit('transcript', { segmentId: 'b', transcript: 'second', isFinal: true });
+    expect(lastAck()).toBe(55);
+    manager.handleCancel('clip');
+    const count = messages.length;
+    session.emit('transcript', { segmentId: 'a', transcript: 'late', isFinal: true });
+    expect(messages).toHaveLength(count);
+    expect(session.closed).toBe(true);
+  });
+
+  it('closes a recording that ignores the held acknowledgement before a third commit', async () => {
+    const session = new FakeSttSession();
+    session.commit = () => { session.commits++; };
+    const { manager, messages } = createManager(session);
+    await manager.handleStart('clip', FORMAT, { recording: true });
+    const audioBase64 = loudChunkBase64(16000);
+    for (let seq = 0; seq < 80 && !session.closed; seq++) {
+      manager.handleChunk({ dictationId: 'clip', seq, audioBase64 });
+    }
+    expect(session.commits).toBe(2);
+    expect(messages.at(-1)).toMatchObject({ type: 'error', payload: { dictationId: 'clip' } });
+    expect(session.closed).toBe(true);
+    expect(manager.streams.size).toBe(0);
+  });
+
   it.each(['local', 'openai-compatible'])('keeps %s audio in order across resume and a mid-chunk pause', async (provider) => {
     const segments = [];
     class RemoteSession extends BufferedTranscriptionSession {

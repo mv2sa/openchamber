@@ -8,6 +8,17 @@ const FILE_BYTES = new Uint8Array([1, 2, 3, 250, 251, 255]);
 const FILE_BASE64 = Buffer.from(FILE_BYTES).toString('base64');
 
 describe('shared files payload', () => {
+  test('a large staged movie reaches the composer without reading its contents', () => {
+    const size = 167 * 1024 * 1024;
+    const path = '/cache/filmstrip/7d9c70cc-9c73-4741-a903-76a86207083e.mov';
+    const payload = parseSharedFiles({
+      id: 'share', text: 'Look here',
+      files: [{ name: 'clip.MOV', mimeType: 'video/quicktime', size, path }],
+    });
+    expect(payload?.files).toEqual([{ name: 'clip.MOV', type: 'video/quicktime', size, path }]);
+    expect(payload?.text).toBe('Look here');
+  });
+
   test('decodes a staged file with its name and declared type', async () => {
     const payload = parseSharedFiles({
       files: [{ name: 'report.pdf', mimeType: 'application/pdf', data: FILE_BASE64 }],
@@ -17,6 +28,7 @@ describe('shared files payload', () => {
     expect(payload?.text).toBeNull();
     expect(payload?.files).toHaveLength(1);
     const [file] = payload!.files;
+    if ('path' in file) throw new Error('Expected inline bytes');
     expect(file.name).toBe('report.pdf');
     expect(file.type).toBe('application/pdf');
     expect(new Uint8Array(await file.arrayBuffer())).toEqual(FILE_BYTES);

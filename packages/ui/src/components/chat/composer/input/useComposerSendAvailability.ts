@@ -5,6 +5,8 @@ import type { useComposerInlineContext } from './useComposerInlineContext';
 import type { useComposerEditorState } from './useComposerEditorState';
 import type { useComposerDraftText } from './useComposerDraftText';
 import React from 'react';
+import { useComposerVideoOffer } from '@/hooks/useComposerVideoOffer';
+import { getChatDraftIdentityKey } from '@/lib/chatDraftPersistence';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useBtwStore } from '@/stores/useBtwStore';
 import { useIsPageWaiting } from '@/sync/global-blocking-requests';
@@ -13,7 +15,7 @@ import { selectComposerQueue } from '../../composer/submit/buildOutgoingMessage'
 type Dependencies = {
     draftText: Pick<ReturnType<typeof useComposerDraftText>, 'hasText' | 'composerText'>;
     editorState: Pick<ReturnType<typeof useComposerEditorState>, 'composerRef'>;
-    sessionScope: Pick<ReturnType<typeof useComposerSessionScope>, 'isBtwActive' | 'currentSessionId' | 'btwPanel'>;
+    sessionScope: Pick<ReturnType<typeof useComposerSessionScope>, 'isBtwActive' | 'currentSessionId' | 'btwPanel' | 'chatDraftIdentity' | 'newSessionDraftOpen' | 'newSessionDraft'>;
     inlineContext: Pick<ReturnType<typeof useComposerInlineContext>, 'hasDrafts'>;
     queueState: Pick<ReturnType<typeof useComposerQueueState>, 'queuedMessages'>;
     sessionLifecycle: Pick<ReturnType<typeof useComposerSessionLifecycle>, 'sessionPhase'>;
@@ -29,6 +31,11 @@ export function useComposerSendAvailability({
     const { queuedMessages } = queueState;
     const { sessionPhase } = sessionLifecycle;
 
+    const { chatDraftIdentity, newSessionDraftOpen, newSessionDraft } = sessionScope;
+    const draftKey = chatDraftIdentity ? getChatDraftIdentityKey(chatDraftIdentity) : null;
+    const videoOwner = chatDraftIdentity?.sessionId
+        ? JSON.stringify([chatDraftIdentity.runtimeKey, chatDraftIdentity.sessionId]) : draftKey;
+    const videoOffer = useComposerVideoOffer(composerRef, draftKey, newSessionDraftOpen ? newSessionDraft : null, videoOwner);
     const hasContent = hasText || hasDrafts;
 
     const composerQueuedMessages = selectComposerQueue(queuedMessages);
@@ -39,7 +46,8 @@ export function useComposerSendAvailability({
 
     const pendingFirstSend = useSessionUIStore((s) => (currentSessionId ? s.pendingDraftSends.get(currentSessionId) ?? null : null));
 
-    const canSend = (hasContent || hasQueuedMessages) && !(isBtwActive && (btwPanel.creating || preparingBtwSend)) && !pendingFirstSend;
+    const canSend = (videoOffer ? videoOffer.canSend : hasContent || hasQueuedMessages)
+        && !(isBtwActive && (btwPanel.creating || preparingBtwSend)) && !pendingFirstSend;
 
     const canAbort = sessionPhase !== 'idle' && !pendingFirstSend;
 
@@ -55,7 +63,7 @@ export function useComposerSendAvailability({
 
 
     return {
-        getCurrentInputSnapshot, pendingFirstSend,
+        getCurrentInputSnapshot, pendingFirstSend, videoOffer,
         composerQueuedMessages, hasQueuedMessages, isPageWaiting, hasContent, canAbort, canSend,
     };
 }

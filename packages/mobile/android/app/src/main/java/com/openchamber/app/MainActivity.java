@@ -79,6 +79,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(WidgetBridgePlugin.class);
         registerPlugin(MobileDevTunnelPlugin.class);
         registerPlugin(SharedFilesPlugin.class);
+        registerPlugin(VideoTranscodePlugin.class);
         registerPlugin(ShortcutRequestsPlugin.class);
         registerPlugin(CameraCapturesPlugin.class);
         CameraCaptures.sweepOnce(CameraCaptureChromeClient.capturesDir(this));

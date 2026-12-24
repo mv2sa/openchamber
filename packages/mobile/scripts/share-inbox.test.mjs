@@ -81,6 +81,33 @@ inbox.sweepAbandoned(olderThan: 600, now: Date().addingTimeInterval(3600))
 check(!FileManager.default.fileExists(atPath: late.path), "a late staged copy is swept")
 `));
 
+test('a staged MOV survives a repeated handoff and is deleted only on acceptance', darwin, () => run(`
+var budget = ShareBudget()
+let size: Int64 = 167 * 1024 * 1024
+check(budget.admit(size: size, video: true) == nil, "movie can be compressed later")
+check(budget.admit(size: ShareLimits.maxVideoBytes - size + 1, video: true) == .batchLimit, "disk budget")
+budget.release(size: size, video: true)
+check(budget.admit(size: ShareLimits.maxVideoBytes, video: true) == nil, "discarded copy releases its reservation")
+check(budget.admit(size: 10 * 1024 * 1024) == nil, "inline budget stays available")
+let source = root.deletingLastPathComponent().appendingPathComponent("original.mov")
+try! Data([1]).write(to: source)
+let handle = try! FileHandle(forWritingTo: source)
+try! handle.truncate(atOffset: UInt64(size))
+try! handle.close()
+let draft = try! inbox.begin()
+try! draft.adopt(staged: draft.stage(copying: source), name: "original.MOV", mimeType: "video/quicktime")
+try! draft.commit(text: "clip", rejected: [])
+let share = inbox.load(id: draft.id)!
+let name = share.manifest.files[0].stored
+let url = share.video(named: name)!
+check((try! url.resourceValues(forKeys: [.fileSizeKey])).fileSize == Int(size), "staged unchanged")
+check(share.video(named: "../original.mov") == nil, "only a manifest member can be read")
+check(inbox.load(id: draft.id)?.video(named: name) == url, "same clip on reload")
+check(inbox.remove(id: draft.id), "accepted")
+check(!FileManager.default.fileExists(atPath: url.path), "staging removed")
+check(FileManager.default.fileExists(atPath: source.path), "original preserved")
+`));
+
 test('shares go oldest first, the tapped one last', darwin, () => run(`
 var ids: [String] = []
 for second in [100.0, 200.0, 300.0] {

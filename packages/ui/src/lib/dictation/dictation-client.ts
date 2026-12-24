@@ -4,9 +4,11 @@ import { refreshRuntimeUrlAuthToken } from '@/lib/runtime-auth';
 import { openRuntimeWebSocket } from '@/lib/relay/runtime-socket';
 import { type RelayTunnelWebSocket } from '@/lib/relay/tunnel-client';
 import { delay } from '@/lib/timing/delay';
+import { sendRecordingChunks } from './sendRecordingChunks';
 import { formatMessage, useI18nStore } from '@/lib/i18n';
 
 export interface DictationStartOptions {
+    recording?: boolean;
     provider?: 'local' | 'openai-compatible' | 'opencode';
     opencode?: { model: string; prompt?: string };
     language?: string;
@@ -103,6 +105,7 @@ export class DictationClient {
     private socket: RelayTunnelWebSocket | null = null;
     private supportsOpenCodeVoice = false;
     private connectPromise: Promise<void> | null = null;
+    private cancelConnection: (() => void) | null = null;
     private idleCloseTimer: ReturnType<typeof setTimeout> | null = null;
     private reconnectPromise: Promise<void> | null = null;
     private reconnectGeneration = 0;
@@ -113,6 +116,7 @@ export class DictationClient {
     private readonly connectionListeners = new Set<ConnectionStatusListener>();
     private readonly partialListeners = new Set<PartialListener>();
     private readonly streamErrorListeners = new Set<StreamErrorListener>();
+    private readonly chunkAcks = new Map<string, (seq: number) => void>();
     private readonly activeIds = new Set<string>();
     private activeDictations = 0;
 
@@ -175,6 +179,13 @@ export class DictationClient {
                     reject(new Error('Dictation connection timed out'));
                 }
             }, Math.max(250, timeoutMs));
+            this.cancelConnection = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timeout);
+                reject(new Error('Dictation cancelled'));
+                opened?.close();
+            };
 
             this.openSocket().then((socket) => {
                 if (settled) {
@@ -259,6 +270,7 @@ export class DictationClient {
         } finally {
             if (this.connectPromise === attempt) {
                 this.connectPromise = null;
+                this.cancelConnection = null;
             }
         }
     }
@@ -418,6 +430,10 @@ export class DictationClient {
         return this.send({ type: 'chunk', dictationId, seq, audio: audioBase64 });
     }
 
+    sendRecording(dictationId: string, chunks: readonly ArrayBuffer[], signal: AbortSignal): Promise<void> {
+        return sendRecordingChunks(this, dictationId, chunks, signal, this.chunkAcks);
+    }
+
     finishDictationStream(dictationId: string, finalSeq: number): Promise<{ text: string }> {
         return new Promise<{ text: string }>((resolve, reject) => {
             const pending: PendingFinish = {
@@ -532,6 +548,8 @@ export class DictationClient {
                 if (pendingStart) {
                     this.pendingStarts.delete(dictationId);
                     pendingStart.resolve(Number.isFinite(message.ackSeq) ? message.ackSeq ?? -1 : -1);
+                } else {
+                    this.chunkAcks.get(dictationId)?.(message.ackSeq ?? -1);
                 }
                 return;
             }
@@ -704,6 +722,12 @@ export class DictationClient {
                 }
             }
         }, IDLE_CLOSE_DELAY_MS);
+    }
+
+    dispose(): void {
+        this.cancelConnection?.();
+        this.cancelConnection = null;
+        this.cancelAllForRuntimeSwitch();
     }
 
     cancelAllForRuntimeSwitch(): void {

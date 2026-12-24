@@ -19,6 +19,8 @@ const { createRoot } = await import('react-dom/client');
 const { I18nProvider } = await import('@/lib/i18n');
 const { TooltipProvider } = await import('@/components/ui/tooltip');
 const { MessageFilesDisplay } = await import('./FileAttachment');
+const { FrameFooter } = await import('./message/VideoFrames');
+const { useInputStore } = await import('@/sync/input-store');
 const { cachedPoster, extractVideoPoster } = await import('@/lib/video/poster');
 const { SyncProvider } = await import('@/sync/sync-context');
 const { useUIStore } = await import('@/stores/useUIStore');
@@ -86,6 +88,42 @@ const clickChip = async (chip: Element) => {
 afterAll(async () => {
   await act(async () => root.unmount());
   browser.close();
+});
+
+test('viewer edits stay local until Done and clearing a selection keeps the recording', async () => {
+  const input = useInputStore.getState();
+  const recording = new File(['video'], 'review.webm', { type: 'video/webm' });
+  const frames = [0, 2500].map(ms => ({ ms, pinned: ms === 0, url: 'data:image/jpeg;base64,AA==' }));
+  const clip = {
+    id: 'review', file: recording, source: 'local' as const, filename: recording.name, size: recording.size,
+    mimeType: recording.type, dataUrl: '', videoFrames: { count: 2, frames },
+  };
+  const selected = () => useInputStore.getState().attachedFiles[0].videoFrames?.frames;
+  const mount = () => act(async () => {
+    root.render(<I18nProvider><FrameFooter strip={clip} player={{ current: null }} close={() => root.render(null)} /></I18nProvider>);
+  });
+  const remove = () => clickChip(container.querySelector('[data-video-frame="2500"] button:last-child')!);
+  const action = (name: string) => clickChip([...container.querySelectorAll('button')].find(button => button.textContent === name)!);
+  try {
+    input.setAttachedFiles([clip]);
+    await mount();
+    await remove();
+    expect(container.querySelectorAll('[data-video-frame]')).toHaveLength(1);
+    expect(selected()).toEqual(frames);
+    await act(async () => root.render(null));
+    await mount();
+    expect(container.querySelectorAll('[data-video-frame]')).toHaveLength(2);
+    await remove();
+    await action('Done');
+    expect(selected()).toEqual([frames[0]]);
+    await mount();
+    await action('Clear frames');
+    expect(selected()).toBeUndefined();
+    expect(useInputStore.getState().attachedFiles[0].file).toBe(recording);
+  } finally {
+    await act(async () => root.render(null));
+    input.setAttachedFiles(input.attachedFiles);
+  }
 });
 
 test('video posters skip a black first frame, reuse successful samples, and keep a playable fallback on decode failure', async () => {

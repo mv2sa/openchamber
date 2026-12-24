@@ -18,6 +18,7 @@ export type PopupImageSource = {
 };
 
 export type PopupVideoSource = { file: File } | { url: string } | { path: string; reference?: 'desktop' | 'disk' };
+export type VideoFilmstrip = { id: string; file: File } | { frames: import('@/lib/video/keyframes').Frame[] };
 
 export interface ToolPopupContent {
     open: boolean;
@@ -29,6 +30,7 @@ export interface ToolPopupContent {
     metadata?: Record<string, unknown>;
     video?: PopupVideoSource;
     videoSize?: number;
+    filmstrip?: VideoFilmstrip;
     image?: PopupImageSource & {
         gallery?: PopupImageSource[];
         index?: number;

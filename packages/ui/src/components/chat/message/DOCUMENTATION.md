@@ -23,6 +23,12 @@ turn projection and scroll-follow policy.
   active player ref so seeking and frame selection share the playback clock.
   Closing removes the player and releases its media URL. Download uses the
   platform file saver and Share requires file sharing support.
+- The poster opens a read-only scrubber for a sent video with frames.
+  Tapping a timestamp in that viewer pauses and seeks the player. Tapping a
+  frame in chat opens the image gallery for that clip. The draft chip opens
+  the video viewer directly. Done applies its edited selection. Clear frames
+  removes the whole selection and closes the viewer. Dismissing the viewer
+  leaves the previous selection intact.
 - A dispatched session's transcript row shows the status its child reported, which describes where the work stands; if the child made no report, the row shows how the turn ended.
 - A subagent report and its folded line use the title template from the chat
   machine's active `subagent` tool rule. The status comes first, then the title,

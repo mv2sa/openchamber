@@ -10,6 +10,7 @@ import type { useComposerLanguage } from './useComposerLanguage';
 import { useMobileComposerShell } from '../../composer/state/useMobileComposerShell';
 
 type Dependencies = {
+    choosingFrames: boolean;
     language: Pick<ReturnType<typeof useComposerLanguage>, 'openSharedPageKey'>;
     preferences: Pick<ReturnType<typeof useComposerPreferences>, 'isMobile' | 'hasHardwareKeyboard' | 'isTabletLayout' | 'roomyForOnePanel'>;
     expansion: Pick<ReturnType<typeof useComposerExpansion>, 'setExpandedInput'>;
@@ -22,7 +23,7 @@ type Dependencies = {
 };
 
 export function useComposerMobileShell({
-    preferences, expansion, referencePickerState, editorState, mobilePanels, historySearchState, dropState, largePasteState, language,
+    preferences, expansion, referencePickerState, editorState, mobilePanels, historySearchState, dropState, largePasteState, language, choosingFrames,
 }: Dependencies) {
     const { largeTextPasteOffer } = largePasteState;
     const { isMobile, hasHardwareKeyboard, isTabletLayout, roomyForOnePanel } = preferences;
@@ -47,7 +48,7 @@ export function useComposerMobileShell({
             referencePickerOpen: referencePicker !== null,
             promptHistorySearchOpen: promptHistorySearch !== null || historyFocusPending,
             isDragging,
-            choicePending: largeTextPasteOffer !== null || language.openSharedPageKey !== null,
+            choicePending: choosingFrames || largeTextPasteOffer !== null || language.openSharedPageKey !== null,
         },
     });
 

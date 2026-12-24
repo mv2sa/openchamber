@@ -13,7 +13,7 @@ import { useConnectionRecoveryStore } from '@/components/connection/connectionRe
 
 import { MobilePillComposer } from './MobilePillComposer';
 
-const renderPill = async (options: { hasContent: boolean; newSessionDraftOpen: boolean; canAbort?: boolean; canQueueFollowUp?: boolean; dictationEnabled?: boolean; followUpBehavior?: FollowUpBehavior; offline?: boolean }) => {
+const renderPill = async (options: { hasContent: boolean; newSessionDraftOpen: boolean; canSend?: boolean; canAbort?: boolean; canQueueFollowUp?: boolean; dictationEnabled?: boolean; followUpBehavior?: FollowUpBehavior; offline?: boolean }) => {
     const win = new Window({ url: 'http://localhost' });
     Object.defineProperty(win.navigator, 'mediaDevices', {
         value: { getUserMedia: () => Promise.resolve() },
@@ -41,6 +41,7 @@ const renderPill = async (options: { hasContent: boolean; newSessionDraftOpen: b
                 sessionId={options.newSessionDraftOpen ? null : 'session-1'}
                 newSessionDraftOpen={options.newSessionDraftOpen}
                 hasContent={options.hasContent}
+                canSend={options.canSend}
                 isVSCode={false}
                 canAbort={options.canAbort ?? false}
                 canQueueFollowUp={options.canQueueFollowUp ?? options.canAbort ?? false}
@@ -66,8 +67,9 @@ const renderPill = async (options: { hasContent: boolean; newSessionDraftOpen: b
             const action = container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
             expect(action).not.toBeNull();
             await act(async () => { action?.click(); });
-            expect(action?.disabled).toBe(options.offline ?? false);
-            expect(primaryActions).toBe(options.offline ? 0 : 1);
+            const disabled = Boolean(options.offline || options.canSend === false);
+            expect(action?.disabled).toBe(disabled);
+            expect(primaryActions).toBe(disabled ? 0 : 1);
         }
         return container.innerHTML;
     } finally {
@@ -82,6 +84,9 @@ const renderPill = async (options: { hasContent: boolean; newSessionDraftOpen: b
 };
 
 describe('MobilePillComposer', () => {
+    test('a pending video keeps Send visible and disabled in the collapsed composer', async () => {
+        await renderPill({ hasContent: true, newSessionDraftOpen: true, canSend: false });
+    });
     test('a confirmed outage does not advertise queueing the visible draft', async () => {
         const markup = await renderPill({ hasContent: true, newSessionDraftOpen: false, canAbort: true, offline: true });
         expect(markup).toContain('Draft message');

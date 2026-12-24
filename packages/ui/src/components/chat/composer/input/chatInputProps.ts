@@ -16,4 +16,5 @@ export type SubmitOptions = {
     presetText?: string;
     startedInDraft?: string | null;
     composerTextAtStart?: string;
+    compressedClip?: { id: string; isCurrent: () => boolean; onInvalidate: (cancel: () => void) => () => void };
 };

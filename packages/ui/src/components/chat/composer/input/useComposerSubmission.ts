@@ -78,9 +78,9 @@ import { collectInlineSkillMentions } from './composerMentionTokens';
 import { recordLinkedReferences } from './recordLinkedReferences';
 import { handleComposerSendFailure } from './handleComposerSendFailure';
 import { createComposerSubmitErrorMessage } from './createComposerSubmitErrorMessage';
-import { saveAttachmentsHeldForSend } from './saveAttachmentsHeldForSend';
+import { saveComposerAttachments } from './saveAttachmentsHeldForSend';
+import { holdForVideo } from '@/hooks/useComposerVideoOffer';
 import { directAttachmentInputs } from '@/sync/model-attachment-paths';
-import { pendingVideoOffer, videoDraftKey } from './useComposerFileIntake';
 import { withPresetText } from '../../composer/text';
 
 type Dependencies = {
@@ -187,9 +187,9 @@ export function useComposerSubmission({
         if (isChatActionUnavailable() || isMobileCommentOpen()) return;
         if (newSessionDraftOpen && newSessionDraft.target !== 'chat' && unavailableMachineOf(useNodesStore.getState().nodes, useNodesStore.getState().loaded, newSessionDraft.directoryOverride, '') !== null) return;
         if (options?.startedInDraft !== undefined && options.startedInDraft !== draftKey) return;
-        if (!options?.queuedOnly && (largeTextPasteOffer || pendingVideoOffer(composerRef, videoDraftKey(chatDraftIdentity, newSessionDraftOpen ? newSessionDraft.draftId : null)))) {
-            return keepPresetText(options);
-        }
+        if (!options?.queuedOnly && (largeTextPasteOffer || holdForVideo(
+            composerRef, draftKey, options, handleSubmitRef, composerText, inputMode === 'normal' && !parallel.isActive,
+        ))) return keepPresetText(options);
         const pendingQueueItem = options?.pendingQueueItem;
         const pendingPartsAtStart = useInputStore.getState().getPendingSyntheticParts(mailboxTarget) ?? [];
         const composerTextAtStart = options?.composerTextAtStart ?? composerText.get();
@@ -211,6 +211,7 @@ export function useComposerSubmission({
         if (pendingFirstSend) return;
         if (!options?.queuedOnly) {
             const message = options?.presetText ?? getCurrentInputSnapshot().message;
+            if (options?.compressedClip && (!options.compressedClip.isCurrent() || parallel.isActive || inputMode !== 'normal')) return;
             const blocked = blockedSharedPage(message, linkedReferences);
             if (blocked) {
                 language.setOpenSharedPageKey(blocked);
@@ -218,17 +219,9 @@ export function useComposerSubmission({
                 return;
             }
             if (parallel.isActive) {
-                if (parallel.runCount >= 2) await parallel.launch();
+                if (parallel.runCount >= 2) await parallel.launch(inputMode);
                 return;
             }
-            const sent = attachmentsToSend(message);
-            const draftDirectory = newSessionDraft.target === 'chat' ? null : newSessionDraft.bootstrapPendingDirectory ?? newSessionDraft.directoryOverride;
-            const sessionDirectory = isBtwActive ? btwDirectory ?? currentSessionDirectoryForSync : messageQueueTarget?.directory ?? currentSessionDirectoryForSync;
-            const fileDirectory = (newSessionDraftOpen ? draftDirectory : sessionDirectory) ?? currentDirectory;
-            const model = isBtwActive ? selection.btwModelMetadata : selection.currentModelMetadata;
-            const held = await saveAttachmentsHeldForSend(chatDraftIdentity, fileDirectory ?? undefined, sent, t, directAttachmentInputs(model));
-            if (held === 'stopped') return;
-            if (held === 'saved') return submitComposerRef.current(resumed, endPreparation);
         }
         const submitRuntimeKey = getRuntimeKey();
         const isSubmitRuntime = captureRuntimeInstance();
@@ -269,11 +262,7 @@ export function useComposerSubmission({
             }
             : getCurrentInputSnapshot();
         const takenComposerText = options?.presetText != null ? composerTextAtStart : inputSnapshot.message;
-        if (queuedOnly && autoReviewRunning) {
-            return;
-        }
-        if (!queuedOnly && !(await readSessionMentionsBeforeSend(inputSnapshot.message))) return;
-
+        if (queuedOnly && autoReviewRunning) return;
         if (queuedOnly) {
             if (!currentSessionId || (!pendingQueueItem && !composerQueuedMessages.some((message) => !queuedMessageId || message.id === queuedMessageId))) return;
         } else if ((!inputSnapshot.hasContent && !takesQueue) || (!currentSessionId && !newSessionDraftOpen)) {
@@ -294,6 +283,16 @@ export function useComposerSubmission({
             if (!commandIsAvailable) commandPlan = null;
         }
         if (commandPlan?.command.name === 'handoff-review' && (isMobile || isVSCodeRuntime())) commandPlan = null;
+        const guestRoute = !queuedOnly && !isBtwActive && inputSnapshot.hasContent
+            ? routeGuestSlashCommand(inputSnapshot.message, inputMode, guestCommands)
+            : null;
+        if (!queuedOnly && inputMode === 'normal' && commandPlan?.kind !== 'action' && !guestRoute) {
+            const model = isBtwActive ? selection.btwModelMetadata : selection.currentModelMetadata;
+            const held = await saveComposerAttachments(sessionScope, messageQueueTarget?.directory, attachmentsToSend(inputSnapshot.message), t, directAttachmentInputs(model), composerText, options?.compressedClip);
+            if (held === 'stopped' || options?.compressedClip?.isCurrent() === false) return;
+            if (held === 'saved') return submitComposerRef.current(resumed, endPreparation);
+        }
+        if (!queuedOnly && (!(await readSessionMentionsBeforeSend(inputSnapshot.message)) || options?.compressedClip?.isCurrent() === false)) return;
 
         if (commandPlan?.kind === 'prompt' && commandPlan.command.name === 'btw' && currentSessionId) {
             const targetComposerId = btwSessionId ?? btwPendingComposerKey(currentSessionId);
@@ -328,9 +327,6 @@ export function useComposerSubmission({
             restoreDraft(target, inputSnapshot.message, confirmedMentionsSnapshot);
         };
 
-        const guestRoute = !queuedOnly && !isBtwActive && inputSnapshot.hasContent
-            ? routeGuestSlashCommand(inputSnapshot.message, inputMode, guestCommands)
-            : null;
         if (guestRoute) {
             endPreparation();
             clearDraft(chatDraftIdentity, takenComposerText);
@@ -392,7 +388,7 @@ export function useComposerSubmission({
 
         if (currentSessionId && !queuedOnly && autoReviewRunning && !isBtwActive && !commandPlan) {
             endPreparation();
-            void handleQueueMessageRef.current(draftKey);
+            void handleQueueMessageRef.current(draftKey, options?.compressedClip);
             return;
         }
 
@@ -405,7 +401,7 @@ export function useComposerSubmission({
             ]);
             if ((deniedPermissions || forms.dismissed) && delivery !== 'steer' && forms.deferred.length === 0) {
                 endPreparation();
-                void handleQueueMessageRef.current(draftKey);
+                void handleQueueMessageRef.current(draftKey, options?.compressedClip);
                 return;
             }
             deferredQuestions = forms.deferred;
@@ -459,7 +455,7 @@ export function useComposerSubmission({
             submitRuntimeKey,
             attachedFiles,
         );
-        if (isChatActionUnavailable() || readOnSendMentions.status === 'runtime-changed') return;
+        if (isChatActionUnavailable() || readOnSendMentions.status === 'runtime-changed' || options?.compressedClip?.isCurrent() === false) return;
         if (readOnSendMentions.status === 'failed') {
             toast.error(t('chat.chatInput.toast.attachNamedFailed', { name: readOnSendMentions.filename }));
             return;
@@ -531,7 +527,7 @@ export function useComposerSubmission({
 
         const expandSnippetText = async (text: string) => (isSubmitRuntime() ? useSnippetsStore.getState().expandText(text, snippetDirectory) : text);
         const expandedDrafts = await expandCommentSnippets(drafts, expandSnippetText);
-        if (!isSubmitRuntime()) { restoreConsumedContext(); restoreTakenMessages(); return; }
+        if (!isSubmitRuntime() || options?.compressedClip?.isCurrent() === false) { restoreConsumedContext(); restoreTakenMessages(); return; }
 
         const sentComposerText = !queuedOnly && !isBtwActive && inputSnapshot.hasContent ? inputSnapshot.message : '';
         const linkedReferencesToSend = markSharedPages(withReferencesFromText(referencesLinkedIn(sentComposerText, connectedComposerReferences(linkedReferences)), referenceLinksIn(sentComposerText)));
@@ -583,7 +579,7 @@ export function useComposerSubmission({
             primaryAttachments,
             opencodeClient,
         );
-
+        if (options?.compressedClip?.isCurrent() === false) { restoreConsumedContext(); restoreTakenMessages(); return; }
         const unconfirmedSend = !queuedOnly && !isBtwActive && chatDraftIdentity && inputSnapshot.message
             ? trackUnconfirmedSend({
                 identity: chatDraftIdentity,

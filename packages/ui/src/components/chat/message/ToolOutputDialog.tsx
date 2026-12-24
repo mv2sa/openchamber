@@ -709,7 +709,7 @@ const ToolOutputDialog: React.FC<ToolOutputDialogProps> = ({ popup, onOpenChange
     };
     if (popup.video) {
         const Viewer = phoneLayout ? VideoPreviewPhone : VideoPreviewCard;
-        return <Viewer {...previewProps} open={dialogOpen} video={popup.video} size={popup.videoSize} title={popup.title} footer={videoFooter} />;
+        return <Viewer {...previewProps} open={dialogOpen} video={popup.video} size={popup.videoSize} title={popup.title} filmstrip={popup.filmstrip} footer={videoFooter} />;
     }
     if (popup.image) return imageGallery && <ImagePreview {...previewProps} phone={phoneLayout} gallery={imageGallery} />;
     if (popup.mermaid) return <MermaidPreviewDialog {...previewProps} />;

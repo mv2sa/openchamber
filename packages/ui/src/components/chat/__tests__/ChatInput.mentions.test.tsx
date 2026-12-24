@@ -2015,6 +2015,39 @@ const withPendingDraft = async (run: (composer: Composer, discovery: { commandDi
   }
 };
 
+test('a Share Sheet movie arriving with its new draft waits for a choice before accepting the share', async () => {
+  const { openSharedFilesSession } = await import('@/apps/deepLinkNavigation');
+  const native = await import('@/lib/video/nativeTranscode');
+  const encoder = spyOn(native, 'nativeEncoder').mockImplementation(() => async () => {
+    throw new Error('A share must wait for Compress');
+  });
+  let accepted = 0;
+  try {
+    await withComposer(async ({ container }) => {
+      await act(async () => {
+        expect(openSharedFilesSession({
+          type: 'shared-files', text: 'Look here', rejected: [], accept: () => { accepted++; },
+          files: [{
+            name: 'video.MOV', type: 'video/quicktime', size: 167 * 1024 ** 2,
+            path: '/cache/oc-video/54fc01de-969c-4331-a1e5-efbc6860cc24.mov',
+          }],
+        })).toBe(true);
+      });
+      await settle();
+      expect(accepted).toBe(0);
+      expect(container.textContent).toContain('167 MB · 100 MB upload limit');
+      const cancel = Array.from(container.querySelectorAll('button')).find((item) => item.textContent === 'Cancel');
+      expect(cancel).toBeDefined();
+      await act(async () => cancel?.click());
+      await settle();
+      expect(accepted).toBe(1);
+      expect(container.textContent).not.toContain('100 MB upload limit');
+    });
+  } finally {
+    encoder.mockRestore();
+  }
+});
+
 test('a pending worktree draft does no discovery', async () => {
   await withPendingDraft(async ({ view, type, key, rows }, { commandDirectories, searches }) => {
     await type('/folder');

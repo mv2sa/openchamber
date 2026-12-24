@@ -73,6 +73,7 @@ class ReferenceChipWidget extends WidgetType {
             dismissName?: string;
             unavailable?: boolean;
             openTarget?: string;
+            frameLabel?: string;
             unlinkText?: string;
         } = {},
     ) {
@@ -87,7 +88,8 @@ class ReferenceChipWidget extends WidgetType {
     eq(other: ReferenceChipWidget): boolean {
         return other.label === this.label && other.title === this.title && other.iconHref === this.iconHref
             && other.dismissName === this.dismissName && other.unavailable === this.unavailable
-            && other.openTarget === this.openTarget && other.unlinkText === this.unlinkText;
+            && other.openTarget === this.openTarget && other.unlinkText === this.unlinkText
+            && other.options.frameLabel === this.options.frameLabel;
     }
 
     toDOM(view: EditorView): HTMLElement {
@@ -114,6 +116,17 @@ class ReferenceChipWidget extends WidgetType {
         label.className = REFERENCE_CHIP_LABEL_CLASS;
         label.textContent = this.label;
         chip.append(svg, label);
+        if (this.options.frameLabel) {
+            const choose = doc.createElement('button');
+            choose.type = 'button';
+            choose.className = 'shrink-0 cursor-pointer text-primary hover:underline';
+            choose.textContent = this.options.frameLabel;
+            choose.setAttribute('aria-label', `${this.options.frameLabel}: ${this.label}`);
+            choose.addEventListener('keydown', event => {
+                if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+            });
+            chip.append(choose);
+        }
         return chip;
     }
 
@@ -154,7 +167,9 @@ function referenceChips(
             const filename = text.slice(range.start + 1, range.end - 1).trim();
             chips.push({
                 ...range,
-                widget: new ReferenceChipWidget(filename, filename, getFileTypeIconHref(filename, { themeVariant }), { openTarget: `attachment:${filename}` }),
+                widget: new ReferenceChipWidget(filename, filename, getFileTypeIconHref(filename, { themeVariant }), {
+                    openTarget: `attachment:${filename}`, frameLabel: context.frameLabels?.get(filename.toLowerCase()),
+                }),
             });
         }
     }

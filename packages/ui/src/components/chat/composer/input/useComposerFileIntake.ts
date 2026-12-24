@@ -8,15 +8,17 @@ import type { useComposerAttachmentWork } from './useComposerAttachmentWork';
 import type { useComposerLargePasteState } from './useComposerLargePasteState';
 import type { useComposerMobileShell } from './useComposerMobileShell';
 import React from 'react';
-import { createStore, type StoreApi } from 'zustand/vanilla';
+import { createStore } from 'zustand/vanilla';
 import { useUIStore } from '@/stores/useUIStore';
 import { pathForDroppedFile } from '@/lib/desktop';
-import { captureRuntimeInstance, subscribeRuntimeEndpointWillChange } from '@/lib/runtime-switch';
+import { captureRuntimeInstance } from '@/lib/runtime-switch';
+import { composerVideoQueue, type VideoOffer } from '@/hooks/useComposerVideoOffer';
 import { canDownscaleVideo, downscaleVideo } from '@/lib/video/downscale';
+import { isStagedVideo, nativeEncoder, readStagedVideo, type StagedVideo } from '@/lib/video/nativeTranscode';
 import { DownscaleError, downscaleTarget, type DownscaleTarget } from '@/lib/video/downscalePolicy';
 import { isDirectVideoModel, MAX_DIRECT_VIDEO_BYTES } from '@/sync/model-attachment-paths';
 import { MAX_SAVED_ATTACHMENT_BYTES, MAX_INLINE_ATTACHMENT_BYTES, useInputStore, type AddAttachedFileOptions } from '@/sync/input-store';
-import { getChatDraftIdentityKey, isNewSessionDraftIdentity, workDraftIdOfComposerKey, type ChatDraftIdentity } from '@/lib/chatDraftPersistence';
+import { getChatDraftIdentityKey, workDraftIdOfComposerKey, type ChatDraftIdentity } from '@/lib/chatDraftPersistence';
 import { resolveOpenWorkDraftIdentity } from './composerDraftIdentity';
 import { toast } from '@/components/ui';
 import { assignImageAttachmentFilenames, buildAttachmentCitationText, findImagePathCitationNames, imageSaveModeForModel, renameFileForAttachmentCitation } from '../../attachmentCitations';
@@ -27,7 +29,7 @@ import { inspectTextContent, isDocumentAttachmentFilename } from '@/sync/attachm
 import { isCapacitorApp } from '@/lib/platform';
 import { beginLargeTextPasteOffer, resolveLargeTextPasteOffer } from '../../composer/largeTextPasteOffer';
 import type { LargeTextPasteChoiceAction } from '../../composer/ui/LargeTextPasteChoice';
-import type { RejectedSharedFile } from '@/lib/nativeSharedFiles';
+import type { RejectedSharedFile, SharedFile } from '@/lib/nativeSharedFiles';
 
 export type SharedAttachOptions = {
     leadingText: string;
@@ -44,57 +46,10 @@ type Dependencies = {
     selection: Pick<ReturnType<typeof useComposerSelection>, 'currentModelMetadata' | 'btwModelMetadata'>;
     sessionScope: Pick<ReturnType<typeof useComposerSessionScope>, 'addAttachedFile' | 'chatDraftIdentity' | 'attachedFiles' | 'isBtwActive' | 'newSessionDraft' | 'newSessionDraftOpen'>;
     largePasteState: Pick<ReturnType<typeof useComposerLargePasteState>, 'largeTextPasteOfferIdRef' | 'setLargeTextPasteOffer'>;
-    mobileShell: Pick<ReturnType<typeof useComposerMobileShell>, 'mobileShell'>;
-};
-
-export type VideoOffer = {
-    file: File;
-    target: DownscaleTarget;
-    progress: StoreApi<number | null>;
-    compress: () => void;
-    attachOriginal?: () => void;
-    cancel: () => void;
+    mobileShell: { mobileShell: Pick<ReturnType<typeof useComposerMobileShell>['mobileShell'], 'expanded' | 'expand'> };
 };
 
 type ComposerRef = Dependencies['editorState']['composerRef'];
-
-type VideoQueue = {
-    draftKey: string;
-    offers: VideoOffer[];
-    changed: () => void;
-};
-
-const videoQueues = new WeakMap<ComposerRef, VideoQueue>();
-
-export function videoDraftKey(identity: ChatDraftIdentity | null, newDraftId: number | null): string {
-    if (!identity) return JSON.stringify([newDraftId]);
-    if (!isNewSessionDraftIdentity(identity)) return JSON.stringify([identity.runtimeKey, identity.sessionId]);
-    return newDraftId === null ? getChatDraftIdentityKey(identity) : JSON.stringify([identity.runtimeKey, newDraftId]);
-}
-
-export function pendingVideoOffer(composerRef: ComposerRef, draftKey: string) {
-    const queue = videoQueues.get(composerRef);
-    return queue?.draftKey === draftKey ? queue.offers[0] : undefined;
-}
-
-export function useComposerVideoOffer(composerRef: ComposerRef, draftKey: string) {
-    const subscribe = React.useCallback((notify: () => void) => {
-        const offers: VideoOffer[] = [];
-        videoQueues.set(composerRef, { draftKey, offers, changed: notify });
-        const clear = () => {
-            for (const offer of [...offers]) offer.cancel();
-        };
-        const unsubscribe = subscribeRuntimeEndpointWillChange(({ previousRuntimeKey, runtimeKey }) => {
-            if (previousRuntimeKey !== runtimeKey) clear();
-        });
-        return () => {
-            unsubscribe();
-            videoQueues.delete(composerRef);
-            clear();
-        };
-    }, [composerRef, draftKey]);
-    return React.useSyncExternalStore(subscribe, () => pendingVideoOffer(composerRef, draftKey));
-}
 
 const withNativePath = (original: File, renamed: File, options?: AddAttachedFileOptions): AddAttachedFileOptions | undefined => {
     const nativePath = renamed === original ? null : pathForDroppedFile(original);
@@ -102,36 +57,64 @@ const withNativePath = (original: File, renamed: File, options?: AddAttachedFile
 };
 
 type VideoPick = {
-    draftKey: string;
-    file: File;
+    draftKey: string | null;
+    newDraftId: number | null;
+    file: SharedFile;
+    onSettled?: () => void;
     target: DownscaleTarget;
     t: Dependencies['i18n']['t'];
-    attach: (file: File, signal: AbortSignal) => Promise<void>;
+    attach: (file: File, signal: AbortSignal, onAttached: (id: string) => void) => Promise<void>;
 };
 
-export function offerComposerVideo(composerRef: ComposerRef, { draftKey, file, target, t, attach }: VideoPick) {
-    const queue = videoQueues.get(composerRef);
-    if (queue?.draftKey !== draftKey) return;
+export function offerComposerVideo(composerRef: ComposerRef, { draftKey, newDraftId, file, target, t, attach, onSettled }: VideoPick) {
+    const queue = composerVideoQueue(composerRef, draftKey);
+    if (!queue || queue.newDraftId !== newDraftId) return;
     const controller = new AbortController();
     const { signal } = controller;
     const isCurrent = captureRuntimeInstance();
     const progress = createStore<number | null>(() => null);
+    let pendingSend: { send: (id: string) => void; unsubscribe: () => void } | undefined;
     const cancel = () => {
         if (signal.aborted) return;
         controller.abort();
+        pendingSend?.unsubscribe();
+        pendingSend = undefined;
+        if (queue.offers[0] === offer) {
+            queue.onProjectSelected?.();
+            queue.onProjectSelected = undefined;
+        }
         queue.offers.splice(queue.offers.indexOf(offer), 1);
         queue.changed();
+        onSettled?.();
     };
     let chosen = false;
     const choose = async (compress: boolean) => {
         if (queue.offers[0] !== offer || chosen) return;
         chosen = true;
         if (compress) progress.setState(0);
+        if (compress) offer.stage = 'compressing';
+        queue.changed();
         try {
             const result = compress ? await downscaleVideo({
                 file, target, signal, onProgress: ({ fraction }) => progress.setState(fraction),
-            }) : file;
-            if (!signal.aborted && isCurrent()) await attach(result, signal);
+            }) : isStagedVideo(file) ? await readStagedVideo(file, MAX_SAVED_ATTACHMENT_BYTES, signal) : file;
+            if (pendingSend && queue.project === null && !signal.aborted) {
+                offer.stage = 'project';
+                progress.setState(1);
+                queue.changed();
+                await new Promise<void>((resolve) => { queue.onProjectSelected = resolve; });
+            }
+            if (signal.aborted || !isCurrent()) return;
+            let resume: (() => void) | undefined;
+            await attach(result, signal, (id) => {
+                const intent = pendingSend;
+                if (!intent) return;
+                intent.unsubscribe();
+                resume = () => intent.send(id);
+            });
+            if (queue.draftKey && queue.project !== null && queue.offers.length === 1 && !signal.aborted && isCurrent()) {
+                queue.afterAttach = resume;
+            }
         } catch (error) {
             if (!signal.aborted && isCurrent()) {
                 const reason = error instanceof DownscaleError ? error.reason : 'failed';
@@ -142,7 +125,20 @@ export function offerComposerVideo(composerRef: ComposerRef, { draftKey, file, t
         }
     };
     const offer: VideoOffer = {
-        file, target, progress, cancel, compress: () => void choose(true),
+        file, target, progress, cancel, stage: 'choice', compress: () => void choose(true),
+        sendWhenReady: (send, text) => {
+            if (offer.stage !== 'compressing' || signal.aborted || queue.offers.length !== 1) return;
+            const unsubscribe = text.subscribe(() => {
+                unsubscribe();
+                pendingSend = undefined;
+                offer.stage = 'compressing';
+                queue.onProjectSelected?.();
+                queue.changed();
+            });
+            pendingSend = { send, unsubscribe };
+            offer.stage = 'pending';
+            queue.changed();
+        },
         attachOriginal: file.size <= MAX_SAVED_ATTACHMENT_BYTES ? () => void choose(false) : undefined,
     };
     queue.offers.push(offer);
@@ -163,7 +159,8 @@ export function useComposerFileIntake({
     const { largeTextPasteOfferIdRef, setLargeTextPasteOffer } = largePasteState;
     const { mobileShell } = mobileShellState;
     const videoModel = sessionScope.isBtwActive ? selection.btwModelMetadata : currentModelMetadata;
-    const videoKey = videoDraftKey(chatDraftIdentity, sessionScope.newSessionDraftOpen ? sessionScope.newSessionDraft.draftId : null);
+    const videoKey = chatDraftIdentity ? getChatDraftIdentityKey(chatDraftIdentity) : null;
+    const newDraftId = sessionScope.newSessionDraftOpen ? sessionScope.newSessionDraft.draftId : null;
     const shownIdentityRef = React.useRef(chatDraftIdentity);
     shownIdentityRef.current = chatDraftIdentity;
 
@@ -213,6 +210,7 @@ export function useComposerFileIntake({
         leadingText: string = '',
         documentsAsIs: boolean = false,
         videoSignal?: AbortSignal,
+        onVideoAttached?: (id: string) => void,
     ): Promise<void> => {
         const attachmentDraftKey = useInputStore.getState().attachmentDraftKey;
         const imageFiles = files.filter((file) => file.type.startsWith('image/'));
@@ -278,6 +276,7 @@ export function useComposerFileIntake({
                 let landedAsPath = false;
                 if (await addAttachedFile(file, videoSignal ? chatDraftIdentity : undefined, ([landed]) => {
                     if (!landed) return;
+                    onVideoAttached?.(landed.id);
                     landedName = landed.filename;
                     landedAsPath = Boolean(landed.agentPath);
                 }, withNativePath(otherFiles[index], file, videoSignal ? { shared: true, signal: videoSignal } : asIs ? { saveOnSend: 'reference' } : undefined))) {
@@ -347,8 +346,16 @@ export function useComposerFileIntake({
         if (useUIStore.getState().isMobile && !mobileShell.expanded) mobileShell.expand();
     }, [attachFilesWithCitationNow, insertTextAtSelection, keepSelectedText, largeTextPasteOfferIdRef, mobileShell, setLargeTextPasteOffer, trackAttachWork, composerRef]);
 
+    const offerVideo = React.useCallback((file: SharedFile, target: DownscaleTarget, onSettled?: () => void) => {
+        return offerComposerVideo(composerRef, {
+            draftKey: videoKey, newDraftId, file, target, t, onSettled,
+            attach: (result, signal, landed) => attachNowRef.current([result], '', false, signal, landed),
+        });
+    }, [composerRef, newDraftId, t, videoKey]);
+    const directLimit = isDirectVideoModel(videoModel) ? MAX_DIRECT_VIDEO_BYTES : undefined;
+
     const attachSharedFiles = React.useCallback((
-        files: File[],
+        shared: SharedFile[],
         { leadingText, target, writeAway }: SharedAttachOptions,
     ): Promise<RejectedSharedFile[]> => {
         const workDraftId = workDraftIdOfComposerKey(target.sessionId);
@@ -364,6 +371,22 @@ export function useComposerFileIntake({
         };
         const isOnScreen = () => useInputStore.getState().attachmentDraftKey === getChatDraftIdentityKey(currentTarget());
         const rejected: RejectedSharedFile[] = [];
+        const choices: Promise<void>[] = [];
+        const files: File[] = [];
+        const originals: StagedVideo[] = [];
+        for (const file of shared) {
+            if (!isStagedVideo(file)) {
+                files.push(file);
+                continue;
+            }
+            choices.push(new Promise<void>((settle) => {
+                const compression = downscaleTarget(file, MAX_SAVED_ATTACHMENT_BYTES, directLimit);
+                if (compression && isOnScreen() && nativeEncoder() && offerVideo(file, compression, settle)) return;
+                if (file.size <= MAX_SAVED_ATTACHMENT_BYTES) originals.push(file);
+                else rejected.push({ name: file.name, reason: 'too-large' });
+                settle();
+            }));
+        }
         const reserved = pendingPastedAttachmentFilenamesRef.current;
         const place = (names: string[], text: string) => {
             const citation = names.length > 0 ? buildAttachmentCitationText(names) : '';
@@ -421,6 +444,19 @@ export function useComposerFileIntake({
         const work = (async (): Promise<RejectedSharedFile[]> => {
             const landed: string[] = [];
             for (const file of now) await attachLocally(file, landed);
+            for (const original of originals) {
+                try {
+                    const file = await readStagedVideo(original, MAX_SAVED_ATTACHMENT_BYTES);
+                    const [name] = assignFileAttachmentFilenames([file], [
+                        ...useInputStore.getState().getAttachedFiles(currentTarget()).map((entry) => entry.filename),
+                        ...reserved, ...landed,
+                    ]);
+                    reserved.add(name);
+                    await attachLocally(name === file.name ? file : renameFileForAttachmentCitation(file, name), landed);
+                } catch {
+                    rejected.push({ name: original.name, reason: 'unreadable' });
+                }
+            }
             place(landed, leadingText);
 
             if (documents.length === 0) return rejected;
@@ -472,20 +508,17 @@ export function useComposerFileIntake({
             return rejected;
         })();
         void trackAttachWork(work.then(() => undefined, () => undefined));
-        return work;
-    }, [addAttachedFile, composerRef, composerText, insertCitationAtSelection, insertTextAtSelection, keepSelectedText, largeTextPasteOfferIdRef, mobileShell, pendingPastedAttachmentFilenamesRef, setLargeTextPasteOffer, trackAttachWork]);
+        return Promise.all([work, ...choices] as const).then(([result]) => result);
+    }, [addAttachedFile, composerRef, composerText, directLimit, insertCitationAtSelection, insertTextAtSelection, keepSelectedText, largeTextPasteOfferIdRef, mobileShell, offerVideo, pendingPastedAttachmentFilenamesRef, setLargeTextPasteOffer, trackAttachWork]);
 
     const offerVideos = React.useCallback(async (videos: ReadonlyMap<File, DownscaleTarget>): Promise<void> => {
         for (const [file, target] of videos) {
             const isText = await inspectTextContent(file).catch(() => undefined);
-            if (videoQueues.get(composerRef)?.draftKey !== videoKey) return;
+            if (!composerVideoQueue(composerRef, videoKey)) return;
             if (isText) await attachNowRef.current([file]);
-            else offerComposerVideo(composerRef, {
-                draftKey: videoKey, file, target, t,
-                attach: (result, signal) => attachNowRef.current([result], '', false, signal),
-            });
+            else offerVideo(file, target);
         }
-    }, [composerRef, t, videoKey]);
+    }, [composerRef, offerVideo, videoKey]);
 
     const attachPickedFiles = React.useCallback((files: File[], leadingText: string): Promise<void> => {
         const documents = files.filter((file) => isDocumentAttachmentFilename(file.name));
@@ -499,7 +532,6 @@ export function useComposerFileIntake({
     }, [attachFilesWithCitationNow, offerDocumentChoice, trackAttachWork]);
 
     const attachFilesWithCitation = React.useCallback(async (picked: File[], leadingText: string = ''): Promise<void> => {
-        const directLimit = isDirectVideoModel(videoModel) ? MAX_DIRECT_VIDEO_BYTES : undefined;
         const videos = new Map<File, DownscaleTarget>();
         const files = picked.filter((file) => {
             const target = downscaleTarget(file, MAX_SAVED_ATTACHMENT_BYTES, directLimit);
@@ -511,7 +543,7 @@ export function useComposerFileIntake({
         const work = attachPickedFiles(files, leadingText);
         if (videos.size > 0) await trackAttachWork(work.then(() => offerVideos(videos)));
         else await work;
-    }, [attachPickedFiles, offerVideos, trackAttachWork, videoModel]);
+    }, [attachPickedFiles, directLimit, offerVideos, trackAttachWork]);
 
     return {
         attachFilesWithCitation, attachSharedFiles, insertCitationAtSelection, trackAttachWork,

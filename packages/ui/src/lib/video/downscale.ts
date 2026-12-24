@@ -1,5 +1,6 @@
 import { isVSCodeRuntime } from '@/lib/desktop';
 import { DownscaleError, type DownscaleTarget } from './downscalePolicy';
+import { isStagedVideo, nativeEncoder, type StagedVideo } from './nativeTranscode';
 
 type Progress = { phase: 'encoding' | 'retry'; fraction: number; bytes: number };
 export type DownscaleRequest = { file: File; target: DownscaleTarget };
@@ -9,9 +10,10 @@ export type DownscaleReply =
     | { error: DownscaleError['reason'] };
 
 type Options = DownscaleRequest & { signal: AbortSignal; onProgress: (progress: Progress) => void };
-export type NativeTranscode = (options: Options) => Promise<File>;
+type VideoOptions = Omit<Options, 'file'> & { file: File | StagedVideo };
+export type NativeTranscode = (options: VideoOptions) => Promise<File>;
 
-export function canDownscaleVideo(nativeTranscode?: NativeTranscode): boolean {
+export function canDownscaleVideo(nativeTranscode = nativeEncoder()): boolean {
     if (nativeTranscode) return true;
     return !isVSCodeRuntime()
         && globalThis.Worker instanceof Function
@@ -41,11 +43,16 @@ async function transcodeInWorker({ file, target, signal, onProgress }: Options):
     }
 }
 
-export async function downscaleVideo(options: Options, nativeTranscode?: NativeTranscode): Promise<File> {
+export async function downscaleVideo(options: VideoOptions, nativeTranscode = nativeEncoder()): Promise<File> {
     options.signal.throwIfAborted();
-    const file = await (nativeTranscode ?? transcodeInWorker)(options);
+    const file = await (nativeTranscode ? nativeTranscode(options) : transcodeBrowserVideo(options));
     options.signal.throwIfAborted();
     if (!file.size) throw new DownscaleError('failed');
     if (file.size > options.target.bytes) throw new DownscaleError('tooLarge');
     return file;
+}
+
+async function transcodeBrowserVideo(options: VideoOptions) {
+    if (isStagedVideo(options.file)) throw new DownscaleError('unsupported');
+    return transcodeInWorker({ ...options, file: options.file });
 }

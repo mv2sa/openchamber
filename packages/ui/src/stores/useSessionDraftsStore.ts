@@ -159,6 +159,9 @@ const bumpRevision = (runtimeKey: string): void => {
 
 export const attachmentIdOf = (file: AttachedFile): string => file.draftAttachmentId ?? `a${file.id.replace(/[^A-Za-z0-9_.-]/g, '-')}`;
 
+export const isDeviceOnlyDraftFile = (file: AttachedFile) => file.source === 'local' && file.saveOnSend
+  && (!file.dataUrl || file.mimeType.startsWith('video/'));
+
 const composerAttachmentIds = new Map<string, Set<string>>();
 const MAX_ATTACHMENT_NOTES = 20;
 const heldNoteIds = new Map<string, Set<string>>();
@@ -288,8 +291,8 @@ export const useSessionDraftsStore = create<SessionDraftsState & SessionDraftsAc
         const local: SessionDraftAttachmentNote[] = [];
         const attachments: PutBody['attachments'] = content.attachments.flatMap((file) => {
           const base = { id: attachmentIdOf(file), filename: file.filename, mimeType: file.mimeType, size: file.size };
-          if (file.source === 'local' && file.saveOnSend && !file.dataUrl) {
-            local.push({ id: base.id, filename: file.filename, size: file.size, reason: 'too-large' });
+          if (isDeviceOnlyDraftFile(file)) {
+            local.push({ id: base.id, filename: file.filename, size: file.size, reason: file.dataUrl ? 'machine-bound' : 'too-large' });
             return [];
           }
           const serverPath = serverPathOf(file);

@@ -215,6 +215,8 @@ enum ShareIntake {
 
     private static func classify(_ provider: NSItemProvider) -> Kind {
         let types = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
+        if !types.contains(where: { $0.conforms(to: .image) }),
+           let movie = types.first(where: { $0.conforms(to: .movie) }) { return .file(movie) }
         let isTextual = { (type: UTType) in type.conforms(to: .text) || type.conforms(to: .url) }
         if let type = types.first(where: { $0.conforms(to: .data) && !isTextual($0) }) {
             return .file(preferredImageType(in: types) ?? type)
@@ -251,8 +253,9 @@ enum ShareIntake {
                 return
             }
             let named = displayName(provider: provider, type: type, fallback: url)
-            let staged = state.stage(url)
-            if !waiter.complete({ state.adopt(staged, name: named, mimeType: mimeType(type)) }) {
+            let mime = mimeType(type, url: url)
+            let staged = state.stage(url, video: mime.hasPrefix("video/"))
+            if !waiter.complete({ state.adopt(staged, name: named, mimeType: mime) }) {
                 state.discard(staged)
             }
         }
@@ -310,8 +313,9 @@ enum ShareIntake {
         DispatchQueue.global(qos: .userInitiated).async {
             let scoped = fileURL.startAccessingSecurityScopedResource()
             defer { if scoped { fileURL.stopAccessingSecurityScopedResource() } }
-            let staged = state.stage(fileURL)
-            if !copied.complete({ state.adopt(staged, name: name, mimeType: mimeType(fileType)) }) {
+            let mime = mimeType(fileType, url: fileURL)
+            let staged = state.stage(fileURL, video: mime.hasPrefix("video/"))
+            if !copied.complete({ state.adopt(staged, name: name, mimeType: mime) }) {
                 state.discard(staged)
             }
         }
@@ -340,8 +344,11 @@ enum ShareIntake {
         return displayName(provider: provider, type: type, fallback: waiter.wait(seconds: wait) ? url : nil)
     }
 
-    private static func mimeType(_ type: UTType) -> String {
-        type.preferredMIMEType ?? "application/octet-stream"
+    private static func mimeType(_ type: UTType, url: URL) -> String {
+        if let mime = type.preferredMIMEType, mime != "application/octet-stream" { return mime }
+        if let detected = UTType(filenameExtension: url.pathExtension), detected.conforms(to: .movie),
+           let mime = detected.preferredMIMEType { return mime }
+        return type.conforms(to: .movie) ? "video/quicktime" : "application/octet-stream"
     }
 
     static func displayName(provider: NSItemProvider, type: UTType?, fallback: URL?) -> String {
@@ -372,7 +379,7 @@ private struct Deadline {
 
 /// A file copied into the staging folder, or the reason it was not.
 private enum Staged {
-    case file(URL, size: Int64)
+    case file(URL, size: Int64, video: Bool)
     case refused(ShareRefusal)
 }
 
@@ -401,14 +408,32 @@ private final class IntakeState {
         if !texts.contains(trimmed) { texts.append(trimmed) }
     }
 
-    /// Copies a file no larger than one file may be; the batch limit is applied on `adopt`,
-    /// in the order items finish.
-    func stage(_ url: URL) -> Staged {
-        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(Int64.init) ?? 0
-        if size <= 0 { return .refused(.unreadable) }
-        if size > ShareLimits.maxFileBytes { return .refused(.tooLarge) }
-        guard let staged = try? draft.stage(copying: url) else { return .refused(.unreadable) }
-        return .file(staged, size: size)
+    /// Keep a timed-out copy charged while it still occupies disk.
+    func stage(_ url: URL, video: Bool) -> Staged {
+        guard let info = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey]),
+              info.isRegularFile == true, info.isSymbolicLink != true,
+              let bytes = info.fileSize, bytes > 0 else { return .refused(.unreadable) }
+        let size = Int64(bytes)
+        lock.lock()
+        let refusal = budget.admit(size: size, video: video)
+        lock.unlock()
+        if let refusal { return .refused(refusal) }
+        guard let staged = try? draft.stage(copying: url) else {
+            release(size: size, video: video)
+            return .refused(.unreadable)
+        }
+        guard let copy = try? staged.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey]),
+              copy.isRegularFile == true, copy.isSymbolicLink != true, copy.fileSize == bytes else {
+            try? FileManager.default.removeItem(at: staged.deletingLastPathComponent())
+            release(size: size, video: video)
+            return .refused(.unreadable)
+        }
+        return .file(staged, size: size, video: video)
+    }
+
+    private func release(size: Int64, video: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        budget.release(size: size, video: video)
     }
 
     func adopt(_ staged: Staged, name: String, mimeType: String) {
@@ -416,23 +441,22 @@ private final class IntakeState {
         switch staged {
         case .refused(let reason):
             rejected.append(.init(name: name, reason: reason))
-        case .file(let url, let size):
-            if let refusal = budget.admit(size: size) {
-                try? FileManager.default.removeItem(at: url)
-                rejected.append(.init(name: name, reason: refusal))
-                return
-            }
+        case .file(let url, let size, let video):
             do {
                 try draft.adopt(staged: url, name: name, mimeType: mimeType)
             } catch {
-                try? FileManager.default.removeItem(at: url)
+                try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+                budget.release(size: size, video: video)
                 rejected.append(.init(name: name, reason: .unreadable))
             }
         }
     }
 
     func discard(_ staged: Staged) {
-        if case .file(let url, _) = staged { try? FileManager.default.removeItem(at: url) }
+        if case .file(let url, let size, let video) = staged {
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+            release(size: size, video: video)
+        }
     }
 
     struct Result {

@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { RelayTunnelWebSocket } from '@/lib/relay/tunnel-client';
 import { DictationClient, type DictationClientMessage, type DictationServerMessage } from './dictation-client';
 import { DictationStreamSender } from './dictation-stream-sender';
+import { createRecordingClient } from '@/lib/video/audioTranscript';
 
 function deferred() {
     let resolve = () => {};
@@ -81,6 +82,90 @@ test('does not send a start to a server that would interpret OpenCode as local d
         provider: 'opencode', opencode: { model: 'openai/whisper-1' },
     })).rejects.toThrow('OpenCode 2.6');
     expect(first.sent).toEqual([]);
+    client.cancelAllForRuntimeSwitch();
+});
+
+test('a recording loses its pending finish immediately on disconnect, even with a long server deadline', async () => {
+    const socket = new FakeSocket();
+    let dials = 0;
+    const client = createRecordingClient(async () => { dials++; return socket; });
+    const start = client.startDictationStream('clip', FORMAT, { provider: 'local' });
+    await Promise.resolve();
+    socket.open();
+    await socket.started.promise;
+    socket.emit({ type: 'ack', dictationId: 'clip', ackSeq: -1 });
+    await start;
+    const finish = client.finishDictationStream('clip', 899);
+    socket.emit({ type: 'finish_accepted', dictationId: 'clip', timeoutMs: 300_000 });
+    socket.drop();
+    await expect(finish).rejects.toThrow('connection lost');
+    expect(client.hasPendingFinish('clip')).toBe(false);
+    expect(dials).toBe(1);
+    client.dispose();
+});
+
+test('disposing a clip while connecting releases the caller and closes a late socket', async () => {
+    const socket = new FakeSocket();
+    const opening = deferred();
+    const client = new DictationClient(async () => { await opening.promise; return socket; });
+    const start = client.startDictationStream('clip', FORMAT, { provider: 'local' });
+    client.dispose();
+    await expect(start).rejects.toThrow('cancelled');
+    opening.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(socket.readyState).toBe(3);
+    expect(socket.sent).toHaveLength(0);
+});
+
+test('a fifteen-minute recording sends all samples in windows of eight, including its last four chunks', async () => {
+    const fixture = setup();
+    const { client, first } = fixture;
+    const { started } = await startedClient(fixture, 'clip');
+    first.emit({ type: 'ack', dictationId: 'clip', ackSeq: -1 });
+    await started;
+    const chunk = new ArrayBuffer(32_000);
+    const sending = client.sendRecording('clip', Array.from({ length: 900 }, () => chunk), new AbortController().signal);
+    let bytes = 0;
+    first.sent.shift();
+    for (let seq = 0; seq < 900; seq += 8) {
+        const batch = first.sent.splice(0);
+        expect(batch).toHaveLength(Math.min(8, 900 - seq));
+        for (const [index, message] of batch.entries()) {
+            if (message.type !== 'chunk') throw new Error('Expected a recording chunk');
+            expect(message.seq).toBe(seq + index);
+            bytes += atob(message.audio).length;
+        }
+        first.emit({ type: 'ack', dictationId: 'clip', ackSeq: seq + batch.length - 1 });
+        await Promise.resolve();
+    }
+    await sending;
+    expect(bytes / 2).toBe(14_400_000);
+    client.dispose();
+});
+
+test('a recording waits for its own acknowledgements and stops sending on cancel', async () => {
+    const fixture = setup();
+    const { client, first } = fixture;
+    const { started } = await startedClient(fixture, 'video');
+    first.emit({ type: 'ack', dictationId: 'video', ackSeq: -1 });
+    await started;
+    const controller = new AbortController();
+    const sending = client.sendRecording('video', Array.from({ length: 900 }, () => new Uint8Array([1, 2]).buffer), controller.signal);
+    expect(first.sent.find((message) => message.type === 'chunk')).toMatchObject({ seq: 0, audio: 'AQI=' });
+    const count = () => first.sent.filter((message) => message.type === 'chunk').length;
+    expect(count()).toBe(8);
+    first.emit({ type: 'ack', dictationId: 'mic', ackSeq: 7 });
+    first.emit({ type: 'ack', dictationId: 'video', ackSeq: 6 });
+    await Promise.resolve();
+    expect(count()).toBe(8);
+    first.emit({ type: 'ack', dictationId: 'video', ackSeq: 7 });
+    await Promise.resolve();
+    expect(count()).toBe(16);
+    controller.abort();
+    await expect(sending).rejects.toThrow('cancelled');
+    first.emit({ type: 'ack', dictationId: 'video', ackSeq: 15 });
+    expect(count()).toBe(16);
     client.cancelAllForRuntimeSwitch();
 });
 

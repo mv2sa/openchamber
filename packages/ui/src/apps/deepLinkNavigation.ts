@@ -14,6 +14,7 @@ import {
   reportSkippedSharedFiles,
   subscribeToNativeSharedFiles,
   type RejectedSharedFile,
+  type SharedFile,
 } from '@/lib/nativeSharedFiles';
 import { keepWorkDraftOwnSlot } from '@/lib/chatDraftPersistence';
 import { useProjectsStore } from '@/stores/useProjectsStore';
@@ -51,7 +52,7 @@ type ShortcutNewSessionIntent = { type: 'shortcut-new-session'; projectId?: stri
 
 type SharedFilesIntent = {
   type: 'shared-files';
-  files: File[];
+  files: SharedFile[];
   text: string | null;
   rejected: RejectedSharedFile[];
   accept?: () => void;

@@ -59,7 +59,12 @@ public class SharedFilesPlugin extends Plugin implements SharedPayloadStore.List
             JSObject item = new JSObject();
             item.put("name", file.name);
             item.put("mimeType", file.mimeType);
-            item.put("data", file.data);
+            if (file.video != null) {
+                item.put("path", file.video.getAbsolutePath());
+                item.put("size", file.video.length());
+            } else {
+                item.put("data", file.data);
+            }
             files.put(item);
         }
         result.put("files", files);

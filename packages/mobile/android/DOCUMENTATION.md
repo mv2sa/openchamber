@@ -1,3 +1,11 @@
+# Video intake and export
+
+`SharedIntentReader` checks the caller's URI grant before opening a video. It streams into the private cache, counts actual bytes and removes unfinished copies. The pending share owns these files until accepted or replaced. An interrupted process re-reads the original intent and sweeps abandoned copies when it next uses the cache.
+
+`VideoTranscode` serializes staging, Media3 Transformer calls, progress and cancellation on one background looper. The page can name only a random leaf in the pending share. For an HTML pick it supplies bounded slices after Compress. A job owns its picker copy and MP4 until `release`, including cancellation and page teardown. The original media belongs to the sender.
+
+Run `:app:testDebugUnitTest` and `SharedIntentReaderTest` on an isolated emulator. For `VideoTranscodeTest`, put a synthetic HEVC QuickTime file over 100 MiB with an audio track at `cache/fixture.mov` inside the debug app. The test skips without that fixture. It checks both output ceilings, audio and video tracks, cancellation and cleanup. A short MOV padded with a valid `free` atom exercises large file handling without a long encode. Test real 4K HDR decoding separately on supported hardware.
+
 # Android voice conversations
 
 ## Ownership

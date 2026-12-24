@@ -5,7 +5,8 @@ import type { SharedAttachOptions } from '@/components/chat/composer/input/useCo
 import type { ComposerText } from '@/components/chat/composer/state/composerText';
 import { appendWithLineBreaks } from '@/components/chat/composer/text';
 import type { ChatDraftIdentity } from '@/lib/chatDraftPersistence';
-import { reportSkippedSharedFiles, type RejectedSharedFile } from '@/lib/nativeSharedFiles';
+import { reportSkippedSharedFiles, type RejectedSharedFile, type SharedFile } from '@/lib/nativeSharedFiles';
+import { isStagedVideo } from '@/lib/video/nativeTranscode';
 import { useInputStore } from '@/sync/input-store';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 
@@ -13,7 +14,7 @@ type Dependencies = {
     composerText: ComposerText;
     setMessage: (value: string) => void;
     chatDraftIdentity: ChatDraftIdentity | null;
-    attachSharedFiles: (files: File[], options: SharedAttachOptions) => Promise<RejectedSharedFile[]>;
+    attachSharedFiles: (files: SharedFile[], options: SharedAttachOptions) => Promise<RejectedSharedFile[]>;
     restoreDraft: (target: ChatDraftIdentity | null, draft: string, confirmedMentions: Set<string>) => void;
 };
 
@@ -32,7 +33,8 @@ export function usePendingSharedDraftContent({
         if (pending === null || pending.draftId !== draftId) return;
         const content = useInputStore.getState().consumePendingDraftContent(draftId);
         if (content === null) return;
-        content.accept?.();
+        const staged = content.files.some(isStagedVideo);
+        if (!staged) content.accept?.();
         if (content.files.length > 0) {
             void attachSharedFiles(content.files, {
                 leadingText: content.text ?? '',
@@ -40,7 +42,7 @@ export function usePendingSharedDraftContent({
                 writeAway: (target, text) => restoreDraft(target, text, new Set()),
             }).then((refused) => {
                 reportSkippedSharedFiles([...content.rejected, ...refused]);
-            });
+            }).finally(() => { if (staged) content.accept?.(); });
             return;
         }
         reportSkippedSharedFiles(content.rejected);

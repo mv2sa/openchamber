@@ -5,9 +5,9 @@ import { isAutoModel } from '@/lib/routing/autoModel';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useInputStore } from '@/sync/input-store';
 import { saveAttachmentsHeldForSend } from '../input/saveAttachmentsHeldForSend';
-import { directAttachmentInputs } from '@/sync/model-attachment-paths';
+import { attachmentFilePart, directAttachmentInputs } from '@/sync/model-attachment-paths';
 import { captureRuntimeInstance } from '@/lib/runtime-switch';
-import { attachmentWireName, attachmentsCitedIn } from '@/lib/attachmentIdentity';
+import { attachmentsCitedIn } from '@/lib/attachmentIdentity';
 import { useMultiRunStore } from '@/stores/useMultiRunStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useSessionGoalArmStore } from '@/stores/useSessionGoalArmStore';
@@ -173,7 +173,7 @@ export function useParallelComposer(input: {
   const setSetupCommands = React.useCallback((setupCommands: string[]) => update((current) => ({ ...current, setupCommands })), [update]);
   const setFuse = React.useCallback((fuse: ParallelFuseJudge | null) => update((current) => ({ ...current, fuse })), [update]);
 
-  const launch = React.useCallback(async () => {
+  const launch = React.useCallback(async (inputMode: 'normal' | 'shell' = 'normal') => {
     const current = state;
     if (!current || isLaunching) return;
     const variants = current.variants.map((variant, index) => (index === current.active ? { ...variant, text: composerText.get() } : variant));
@@ -216,7 +216,7 @@ export function useParallelComposer(input: {
     const { getModelMetadata } = useConfigStore.getState();
     const inputs = variants.flatMap(({ models }) => models.flatMap(({ providerID, modelID }) =>
       directAttachmentInputs(getModelMetadata(providerID, modelID))));
-    const held = await saveAttachmentsHeldForSend(null, projectPath, cited, t, inputs);
+    const held = await saveAttachmentsHeldForSend(null, projectPath, cited, t, inputs, inputMode, composerText);
     if (held === 'stopped' || !isLaunchRuntime() || useInputStore.getState().attachmentDraftKey !== draftKey) {
       setIsLaunching(false);
       return;
@@ -241,7 +241,7 @@ export function useParallelComposer(input: {
       isolateRuns: current.isolate && !spaceDirectory,
       worktreeBaseBranch: current.isolate && !spaceDirectory ? current.baseBranch || undefined : undefined,
       files: attachments.length > 0
-        ? attachments.map((file) => ({ mime: file.mimeType, filename: attachmentWireName(file), url: file.dataUrl, size: file.size }))
+        ? attachments.map(attachmentFilePart)
         : undefined,
       setupCommands: current.isolate && !spaceDirectory ? current.setupCommands?.filter((command) => command.trim()) : undefined,
       autoFusion: current.fuse

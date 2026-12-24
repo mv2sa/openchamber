@@ -347,7 +347,9 @@ OpenCode reads every `file://` attachment whole, detects its type from the bytes
 
 Desktop and VS Code use a path note for disk references above the inline limit, 20 MiB for video and 10 MiB otherwise. Desktop keeps the original path in `agentPath`. Smaller desktop media retain their bytes until Send. VS Code supplies the size of a disk reference alongside its `file://` URL because the webview lacks the original bytes. An unknown size rules out direct video.
 
-Without a desktop path, files over 10 MiB through 100 MiB stay in the draft as a browser `File` with `saveOnSend` and an empty `dataUrl`. Audio, video and other binary files that attach with their own bytes are held for Send within the inline limit too, so their upload has progress and Cancel, but they keep their bytes in `dataUrl`, so a synced draft opens with them on another client and Edit of a queued message restores them. Text whose browser type claims audio or video, such as a `.ts` file (`video/mp2t`), still attaches as text. HAR and notebook files up to 100 MiB are redacted or converted before attachment. Only the prepared text is attached, inline when it fits and otherwise held for Send; a HAR that does not parse is refused. Draft sync sends a `too-large` note with the name and size, never the bytes. A composer without the file shows the missing-file warning, and removing the file in the window that holds it clears the note. Send streams the `File` to OpenCode. A model that lists audio or video still gets that media inline when it fits. Other files become path notes. A queued path note carries no `original` for an empty `dataUrl`. Cancel or a failed upload keeps the original files together in the draft.
+Without a desktop path, files over 10 MiB through 100 MiB stay in the draft as a browser `File` with `saveOnSend` and an empty `dataUrl`. Audio, video and other binary files that attach with their own bytes are held for Send within the inline limit too. They keep `dataUrl` for Edit of a queued message. Draft sync sends only a `machine-bound` note for small held videos, including compressed results and staged originals. This keeps the bytes local until submission. Other small files still sync with their bytes. Files above the inline limit sync a `too-large` note with the name and size. A composer without the file shows the missing-file warning, and removing the file in the window that holds it clears the note.
+
+Text whose browser type claims audio or video, such as a `.ts` file (`video/mp2t`), still attaches as text. HAR and notebook files up to 100 MiB are redacted or converted before attachment. Only the prepared text is attached, inline when it fits and otherwise held for Send; a HAR that does not parse is refused. Send streams the `File` to OpenCode with progress and Cancel. A model that lists audio or video still gets that media inline when it fits. Other files become path notes. A queued path note carries no `original` for an empty `dataUrl`. Cancel or a failed upload keeps the original files together in the draft.
 
 Reopening a project draft in the same window merges held files with the server snapshot. Recalling a VS Code attachment from history applies the same size rule as the picker. A BTW send uses the BTW model's capabilities. Parallel runs share one upload: models that support the media receive it alongside the saved copy's path, and the other models receive just that path.
 
@@ -373,6 +375,12 @@ the separate image preference in place when switched off again.
 The attachment retains its original type while composing, so the composer previews it and a switch to a model that supports the input sends the original bytes. One conversion in `routeMessage` covers the composer, `/btw`, multi-run and other sends; the composer handles its queue before enqueueing. Converting on intake would miss screenshots added outside the file picker and would bind a draft to the model selected when the file was added.
 
 ### Why direct video needs the API package and byte count
+
+Selected keyframes stay on their source attachment until the model conversion
+for a specific send, queue entry or parallel run. Only a model that accepts
+images and needs the video as a path receives the JPEGs. The path note lists
+their timestamps in image order and marks pins as user-selected. Other models
+receive the usual file and path or path alone.
 
 Browsers can label TypeScript files as `video/mp2t`. Intake checks for text before applying the larger video limit. Text above 10 MiB stays on disk or waits for Send.
 

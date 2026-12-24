@@ -224,7 +224,8 @@ public class TestFilesProvider extends ContentProvider {
 
     /**
      * Feeds the reader from a pipe so a stream far larger than the cap exists without ever being
-     * stored. The writer ends early, with the reader closing the read end once it refuses.
+     * stored. A complete video needs EOF. The output stream owns the write end so it closes
+     * even if the reader refuses a file early.
      */
     private ParcelFileDescriptor pipe(long bytes) {
         try {
@@ -232,7 +233,7 @@ public class TestFilesProvider extends ContentProvider {
             ParcelFileDescriptor writeEnd = ends[1];
             Thread writer = new Thread(() -> {
                 byte[] chunk = new byte[64 * 1024];
-                try (FileOutputStream out = new FileOutputStream(writeEnd.getFileDescriptor())) {
+                try (FileOutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(writeEnd)) {
                     for (long written = 0; written < bytes; written += chunk.length) {
                         out.write(chunk, 0, (int) Math.min(chunk.length, bytes - written));
                     }

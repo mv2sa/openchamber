@@ -90,7 +90,9 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     const attachmentPreview = useComposerAttachmentPreview();
     useComposerGitStatus(sessionScope.currentDirectory, runtime.runtimeGit);
     const reviewFlow = useComposerReviewFlow({ sessionScope });
+    const attachmentModel = sessionScope.isBtwActive ? selection.btwModelMetadata : selection.currentModelMetadata;
     const language = useComposerLanguage({
+        model: attachmentModel,
         selection, sessionScope, column, i18n, draftText, editorState, attachmentWork, preferences,
         largePasteScope,
     });
@@ -99,6 +101,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     });
     const referencePickerState = useComposerReferencePickerState();
     const mobileShell = useComposerMobileShell({
+        choosingFrames: Boolean(attachmentPreview.attachmentPreview.filmstrip),
         preferences, expansion, referencePickerState, editorState, mobilePanels, historySearchState,
         dropState, largePasteState, language,
     });
@@ -146,13 +149,6 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
         editorState, draftText, i18n, attachmentWork, editorActions, selection, sessionScope,
         largePasteState, mobileShell,
     });
-    usePendingSharedDraftContent({
-        composerText: draftText.composerText,
-        setMessage: draftText.setMessage,
-        chatDraftIdentity: sessionScope.chatDraftIdentity,
-        attachSharedFiles: fileIntake.attachSharedFiles,
-        restoreDraft: draftHistory.restoreDraft,
-    });
     const paste = useComposerPaste({
         sessionScope, language, editorState, draftText, largePasteState, attachmentWork, i18n,
         referenceDrafts, editorActions, preferences, largePasteScope, fileIntake, mobileShell,
@@ -169,6 +165,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     });
     const filePicker = useComposerFilePicker({ fileIntake, runtime, i18n });
     const referenceActions = useComposerReferenceActions({
+        model: attachmentModel,
         referenceDrafts, sessionScope, i18n, editorState, draftText, column, language,
         attachmentPreview, mentionAttachments, fileIntake, referencePicker, referencePickerState,
         runtime,
@@ -190,6 +187,13 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
         sessionLifecycle, editorActions, referencePicker,
         showAgentStatus: (!sendActions.localCommand || isLocalPrompt) && !parallelRun.parallel.isActive,
         isLocalPrompt,
+    });
+    usePendingSharedDraftContent({
+        composerText: draftText.composerText,
+        setMessage: draftText.setMessage,
+        chatDraftIdentity: sessionScope.chatDraftIdentity,
+        attachSharedFiles: fileIntake.attachSharedFiles,
+        restoreDraft: draftHistory.restoreDraft,
     });
     const controls = useComposerControls({
         editorState, mobilePanels, draftText, i18n, preferences, expansion, permissionSettings,

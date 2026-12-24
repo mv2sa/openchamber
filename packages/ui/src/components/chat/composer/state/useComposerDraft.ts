@@ -1,6 +1,7 @@
 
 import React from 'react';
 import { useInputStore } from '@/sync/input-store';
+import { isDeviceOnlyDraftFile } from '@/stores/useSessionDraftsStore';
 import { attachmentBasename, withMissingCitations } from '@/lib/attachmentIdentity';
 import { isBtwPendingComposerKey } from '@/lib/btw';
 import { isMentionEntryInText } from '../language/mentions';
@@ -195,7 +196,7 @@ export function useComposerDraft(options: ComposerDraftOptions): ComposerDraftCo
         skipNextPersistRef.current = true;
         confirmedMentionsRef.current = new Set();
         const local = workDraftIdOfComposerKey(pending.target.sessionId)
-            ? input.getAttachedFiles(pending.target).filter((file) => file.saveOnSend && !file.dataUrl)
+            ? input.getAttachedFiles(pending.target).filter(isDeviceOnlyDraftFile)
             : [];
         const text = withMissingCitations(pending.text, [...local, ...pending.files.map((file) => ({ filename: attachmentBasename(file.filename) }))]);
         setMessage(text);

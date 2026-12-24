@@ -6,6 +6,9 @@ import { useUIStore } from "@/stores/useUIStore"
 import type { AttachedFile } from "@/stores/types/sessionTypes"
 import { serverAttachmentSchema, toAttachedFile, withOriginalAttachment } from "@/stores/messageQueueAttachments"
 import { attachmentWireName } from "@/lib/attachmentIdentity"
+import { groupedFrames } from "@/lib/video/frameParts"
+import { compactHistoryFile } from "@/lib/opencode/history-image"
+import { fileReferenceNoteText } from "./attachment-files"
 import { AttachmentPathSaveError, attachedFilesForModel, directAttachmentInputs, filesForModel, MAX_DIRECT_VIDEO_BYTES } from "./model-attachment-paths"
 
 const current = () => true
@@ -41,6 +44,84 @@ const pdf = { type: "file" as const, mime: "application/pdf", url: `data:applica
 const text = { type: "file" as const, mime: "text/plain", url: `data:text/plain;base64,${btoa("notes")}`, filename: "notes.txt" }
 
 describe("attachments sent to a model without their input type", () => {
+  test("a MIME-identified .ogv keeps its frames through Send and Queue after the held upload becomes a path note", async () => {
+    withInputs(["image", "text"])
+    const write = mockWrite()
+    const filename = "recording.ogv"
+    const path = `/tmp/${filename}`
+    const selection = { count: 1, frames: [{ ms: 1200, pinned: true, url: image.url }] }
+    const note = fileReferenceNoteText(path, "500 B", { sizeBytes: 500 })
+    const held: AttachedFile = {
+      id: "clip", filename, file: new File([note], filename, { type: "text/plain" }), source: "local", agentPath: path,
+      mimeType: "text/plain", size: 500, dataUrl: NOTE_PREFIX + btoa(note), videoFrames: selection,
+    }
+    const sent = await filesForModel(model, [{ ...text, filename: path, url: held.dataUrl, videoFrames: selection }], "/repo", current)
+    const queued = await attachedFilesForModel(model, [held], "/repo", current)
+    const disk = await filesForModel(model, [{ ...text, filename, url: `file://${path}`, videoFrames: selection }], "/repo", current)
+    expect(sent.map(part => part.mime)).toEqual(["text/plain", "image/jpeg"])
+    expect(queued.map(part => part.mimeType)).toEqual(["text/plain", "image/jpeg"])
+    expect(disk.map(part => part.mime)).toEqual(["text/plain", "image/jpeg"])
+    expect(noteText(sent[0].url)).toContain("0:01.200 (user-selected)")
+    expect(queued[1].dataUrl).toBe(image.url)
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  test("two same-name videos retain independent chronological JPEGs and timestamp notes after history compaction", async () => {
+    withInputs(["text", "image"])
+    const clip = (dir: string, ms: number) => ({
+      ...text, filename: "clip.mp4", url: `file:///${dir}/clip.mp4`, size: 1000,
+      videoFrames: { count: 2, frames: [
+        { ms, pinned: true, url: image.url },
+        { ms: ms + 400, pinned: false, url: image.url },
+      ] },
+    })
+    const files = [clip("a", 1200), clip("b", 5200)]
+    const result = await filesForModel(model, files, "/repo", current)
+    expect(result.map(file => file.mime)).toEqual(["text/plain", "image/jpeg", "image/jpeg", "text/plain", "image/jpeg", "image/jpeg"])
+    expect(noteText(result[0].url)).toContain("/a/clip.mp4")
+    expect(noteText(result[0].url)).toContain("0:01.200 (user-selected), 0:01.600")
+    expect(noteText(result[3].url)).toContain("0:05.200 (user-selected), 0:05.600")
+    expect(result.every(file => !("videoFrames" in file))).toBe(true)
+    const compacted = result.map((part, i) => compactHistoryFile({ ...part, id: String(i), sessionID: "s", messageID: "m" }))
+    const { groups, grouped } = groupedFrames([...compacted].reverse())
+    expect(grouped.size).toBe(4)
+    expect(groups.get(compacted[0])?.map(frame => frame.ms)).toEqual([1200, 1600])
+    expect(groups.get(compacted[3])?.map(frame => frame.ms)).toEqual([5200, 5600])
+    expect(groups.get(compacted[3])?.[0].inlineImage).toBeInstanceOf(Blob)
+    expect(groupedFrames(compacted.slice(1)).grouped.size).toBe(2)
+  })
+
+  test("a model switch drops frame payloads for text-only, unknown and direct video, preserving the video path", async () => {
+    const clip = { ...text, filename: "clip.mp4", url: "file:///clip.mp4", size: 1000,
+      videoFrames: { count: 1, frames: [{ ms: 1200, pinned: true, url: image.url }] } }
+    for (const inputs of [["text"], undefined, ["text", "image", "video"]]) {
+      withInputs(inputs)
+      const result = await filesForModel(model, [clip], "/repo", current)
+      expect(result.some(part => part.mime === "image/jpeg" || "videoFrames" in part)).toBe(false)
+      expect(noteText(result.at(-1)!.url)).toContain("/clip.mp4")
+      expect(result.length).toBe(inputs?.includes("video") ? 2 : 1)
+    }
+    const oversized = { ...clip, size: MAX_DIRECT_VIDEO_BYTES + 1 }
+    expect((await filesForModel(model, [oversized], "/repo", current)).map(part => part.mime)).toEqual(["text/plain", "image/jpeg"])
+  })
+
+  test("a queued image model gets the saved video path beside the selected images with no second upload", async () => {
+    withInputs(["text", "image"])
+    const write = mockWrite()
+    const name = "demo.mp4"
+    const clip: AttachedFile = {
+      id: "demo", file: new File(["video"], name, { type: "video/mp4" }), filename: name, size: 5, source: "local",
+      mimeType: "video/mp4", dataUrl: `data:video/mp4;base64,${btoa("video")}`,
+      videoFrames: { count: "pins", frames: [{ ms: 520, pinned: true, url: image.url }] },
+    }
+    const queued = await attachedFilesForModel(model, [clip], "/repo", current)
+    expect(queued.map(item => item.mimeType)).toEqual(["text/plain", "image/jpeg"])
+    expect(noteText(queued[0].dataUrl)).toContain("0:00.520 (user-selected)")
+    expect(await queued[1].file.text()).toBe("jpeg-bytes")
+    expect(queued[1].dataUrl).toBe(image.url)
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(clip.videoFrames?.frames).toHaveLength(1)
+  })
   for (const [providerID, api, override, direct] of [
     ["google", "google", undefined, true],
     ["google-vertex", "google-vertex", "google-vertex/interactions", true],

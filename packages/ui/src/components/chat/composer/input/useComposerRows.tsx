@@ -18,8 +18,8 @@ import type { ChatInputProps } from './chatInputProps';
 import React from 'react';
 import { getChatDraftIdentityKey } from '@/lib/chatDraftPersistence';
 import { AttachmentUploadStrip } from './AttachmentUploadStrip';
+import { VideoNarrationRows } from './VideoNarrationRows';
 import { AttachmentDownscaleRow } from './AttachmentDownscaleRow';
-import { useComposerVideoOffer, videoDraftKey } from './useComposerFileIntake';
 import { QueuedMessagesStrip } from '../../QueuedMessagesStrip';
 import { AutoReviewStrip } from '../../AutoReviewStrip';
 import { PullRequestWatchStrip } from '../../PullRequestWatchStrip';
@@ -47,15 +47,15 @@ type Dependencies = {
     props: Pick<ChatInputProps, 'active'>;
     showAgentStatus: boolean;
     isLocalPrompt: boolean;
-    draftText: Pick<ReturnType<typeof useComposerDraftText>, 'setMessage'>;
+    draftText: Pick<ReturnType<typeof useComposerDraftText>, 'setMessage' | 'composerText'>;
     editorState: Pick<ReturnType<typeof useComposerEditorState>, 'composerRef'>;
     i18n: Pick<ReturnType<typeof useI18n>, 't'>;
     preferences: Pick<ReturnType<typeof useComposerPreferences>, 'isMobile' | 'chatInputRadius'>;
     mobileShell: Pick<ReturnType<typeof useComposerMobileShell>, 'mobileComposerExpanded' | 'mobileShell'>;
     inlineContext: Pick<ReturnType<typeof useComposerInlineContext>, 'hasDrafts' | 'inlineDraftTarget'>;
     referenceActions: Pick<ReturnType<typeof useComposerReferenceActions>, 'openAttachmentByName'>;
-    sendAvailability: Pick<ReturnType<typeof useComposerSendAvailability>, 'hasContent' | 'pendingFirstSend' | 'isPageWaiting'>;
-    sessionScope: Pick<ReturnType<typeof useComposerSessionScope>, 'chatDraftIdentity' | 'newSessionDraftOpen' | 'newSessionDraft' | 'isBtwActive' | 'isBtwPanelVisible' | 'hasPendingForm' | 'currentSessionId' | 'currentSessionDirectoryForSync' | 'currentDirectory' | 'setReviewDialogOpen' | 'sessionFolder' | 'trustPausedDirectory' | 'btwComposerSessionId' | 'inputMode'>;
+    sendAvailability: Pick<ReturnType<typeof useComposerSendAvailability>, 'hasContent' | 'pendingFirstSend' | 'isPageWaiting' | 'videoOffer'>;
+    sessionScope: Pick<ReturnType<typeof useComposerSessionScope>, 'attachedFiles' | 'chatDraftIdentity' | 'newSessionDraftOpen' | 'newSessionDraft' | 'isBtwActive' | 'isBtwPanelVisible' | 'hasPendingForm' | 'currentSessionId' | 'currentSessionDirectoryForSync' | 'currentDirectory' | 'setReviewDialogOpen' | 'sessionFolder' | 'trustPausedDirectory' | 'btwComposerSessionId' | 'inputMode'>;
     queueState: Pick<ReturnType<typeof useComposerQueueState>, 'queuedMessages' | 'parentMessageQueueTarget' | 'followUpBehavior'>;
     draftTarget: Pick<ReturnType<typeof useComposerDraftTarget>, 'showDraftTargetSelectors' | 'messageWaitsForSpace' | 'unavailableDraftMachine'>;
     selection: Pick<ReturnType<typeof useComposerSelection>, 'currentAgentName' | 'effectiveBtwSelection' | 'agentStatus' | 'currentProviderId' | 'currentModelId'>;
@@ -235,7 +235,7 @@ export function useComposerRows({
     ) : null;
 
     const draftKey = sessionScope.chatDraftIdentity ? getChatDraftIdentityKey(sessionScope.chatDraftIdentity) : null;
-    const videoOffer = useComposerVideoOffer(composerRef, videoDraftKey(sessionScope.chatDraftIdentity, newSessionDraftOpen ? sessionScope.newSessionDraft.draftId : null));
+    const { videoOffer } = sendAvailability;
     const composerTopRows = (
         <>
             {persistentTopRows}
@@ -244,6 +244,9 @@ export function useComposerRows({
             {reviewHintRow}
             {suggestionRow}
             {videoOffer && <AttachmentDownscaleRow offer={videoOffer} isMobile={isMobile} radius={preferences.chatInputRadius} />}
+            {inputMode === 'normal' && sessionScope.attachedFiles.length > 0 && (
+                <VideoNarrationRows files={sessionScope.attachedFiles} text={draftText.composerText} draftKey={draftKey} />
+            )}
             <AttachmentUploadStrip draftKey={draftKey} isMobile={isMobile} />
         </>
     );
@@ -273,6 +276,6 @@ export function useComposerRows({
     ) : null;
 
     return {
-        composerTopRows, contextRows, mobileModelAgentRow, videoPending: videoOffer !== undefined,
+        composerTopRows, contextRows, mobileModelAgentRow,
     };
 }

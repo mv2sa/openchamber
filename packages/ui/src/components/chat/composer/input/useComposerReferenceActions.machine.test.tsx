@@ -46,8 +46,9 @@ const composerText = createComposerText('');
 const composerRef = { current: null };
 const noop = () => {};
 
-function Probe({ attachedFiles = [], onPreview = noop }: { attachedFiles?: AttachedFile[]; onPreview?: React.Dispatch<React.SetStateAction<ToolPopupContent>> }) {
+function Probe({ attachedFiles = [], onPreview = noop, inputs }: { attachedFiles?: AttachedFile[]; onPreview?: React.Dispatch<React.SetStateAction<ToolPopupContent>>; inputs?: string[] }) {
   useComposerReferenceActions({
+    model: inputs ? { id: 'test', providerId: 'opencode', modalities: { input: inputs } } : undefined,
     referenceDrafts: {
       setAttachDialogItem: noop, setAttachDialogGuestId: noop, handleGuestAttach: noop, updateLinkedReferences: noop,
     },
@@ -133,7 +134,18 @@ test('a click on the chip of a held recording opens the player before the clip h
       </SyncRuntimeContext.Provider>);
     });
     await act(async () => { chipOpenRef.current({ kind: 'attachment', filename: 'take.mp4' }); });
-    expect(popups).toEqual([{ open: true, title: 'take.mp4', content: '', video: { file }, videoSize: file.size }]);
+    const preview = { open: true, title: 'take.mp4', content: '', video: { file }, videoSize: file.size };
+    expect(popups).toEqual([preview]);
+    for (const inputs of [['image'], ['image', 'video'], ['text']]) {
+      await act(async () => {
+        root.render(<SyncRuntimeContext.Provider value={sync}>
+          <Probe inputs={inputs} attachedFiles={[recording]} onPreview={(popup) => popups.push(popup)} />
+        </SyncRuntimeContext.Provider>);
+      });
+      await act(async () => { chipOpenRef.current({ kind: 'attachment', filename: 'take.mp4' }); });
+      expect(popups.at(-1)).toEqual(inputs[0] === 'image' && inputs.length === 1
+        ? { ...preview, filmstrip: { id: 'clip', file } } : preview);
+    }
   } finally {
     await act(async () => root.unmount());
     container.remove();

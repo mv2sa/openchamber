@@ -134,8 +134,8 @@ iOS Simulator helpers: `mobile:sim:{boot,install,launch,run,serve,list,kill}` (s
   documents get the usual "Attach as is" / "Convert to text" choice, where "as is" keeps the
   original in the draft and writes it where OpenCode runs only when the message is sent (a user
   who leaves the draft before choosing keeps the originals there). Every refusal is reported by
-  name in the app's language: more than eight files, a file over 10 MB (the composer inlines
-  nothing larger), a batch over 32 MB, a type the composer refuses, an empty file, a stream that
+  name in the app's language: more than eight files, an inline file over 10 MB, inline files over
+  32 MB combined, videos over 1 GiB combined, a type the composer refuses, an empty file, a stream that
   ends before its declared size, a URI that is not another app's `content://` URI or that the
   sender did not grant read access to (checked before any provider call), or a provider
   that stops responding. A stalled provider is cut off (15 s per file, 30 s per share) and named,
@@ -143,7 +143,9 @@ iOS Simulator helpers: `mobile:sim:{boot,install,launch,run,serve,list,kill}` (s
   stuck in a provider at once; past that a file is refused without asking its provider. Items
   past the eight-file cap cost no provider call. Logcat carries counts and reasons, never a
   file name or URI.
-  iOS: the `OpenChamberShare` share extension is offered for text, a link, and images or files
+  A movie stays on disk until the page accepts the share after the last video choice.
+  `VideoTranscode` runs only on Compress. See `packages/ui/src/lib/video/DOCUMENTATION.md`.
+  iOS: the `OpenChamberShare` share extension is offered for text, a link, images, movies and files
   (up to 32; past the eighth each is refused by name, like Android). It has no screen: it copies
   the share into the App Group inbox (`OpenChamberShare/ShareInbox.swift`) under the same limits
   and reasons as Android (15 s per item, 30 s per share, no file read into memory), then posts a

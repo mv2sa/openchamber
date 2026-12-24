@@ -8,6 +8,8 @@ import android.provider.OpenableColumns;
 import android.util.Base64;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -207,6 +209,7 @@ final class SharedIntentReader {
         List<SharedPayloadStore.FilePayload> files = new ArrayList<>();
         List<SharedPayloadStore.Rejection> rejected = new ArrayList<>();
         long batchBytes = 0;
+        long videoRemaining = SharedPayloadStore.MAX_VIDEO_BYTES;
         long deadline = System.nanoTime() + deadlineMs * 1_000_000L;
 
         for (int index = 0; index < streams.size(); index++) {
@@ -234,9 +237,14 @@ final class SharedIntentReader {
 
             // The calls before the bytes exist too (a provider's query and openFile are binder
             // round trips), so the whole per-file phase runs on a worker with a deadline.
-            FileRead file = readFileWithin(resolver, uri, index, batchBytes, Math.min(readTimeoutMs, remainingMs));
+            FileRead file = readFileWithin(resolver, uri, index, batchBytes, videoRemaining, Math.min(readTimeoutMs, remainingMs));
             if (file.reason != null) {
                 rejected.add(new SharedPayloadStore.Rejection(file.name, file.reason));
+                continue;
+            }
+            if (file.video != null) {
+                files.add(new SharedPayloadStore.FilePayload(file.name, file.mimeType, null, file.video));
+                videoRemaining -= file.video.length();
                 continue;
             }
             // A provider may under-report SIZE, so the batch is checked against what was read.
@@ -267,6 +275,7 @@ final class SharedIntentReader {
         Uri uri,
         int index,
         long batchBytes,
+        long videoRemaining,
         long timeoutMs
     ) {
         if (outstandingReads.incrementAndGet() > MAX_OUTSTANDING_READS) {
@@ -276,7 +285,8 @@ final class SharedIntentReader {
         AtomicReference<FileRead> result = new AtomicReference<>();
         Thread worker = new Thread(() -> {
             try {
-                result.set(readOne(resolver, uri, index, batchBytes, timeoutMs));
+                FileRead file = readOne(resolver, uri, index, batchBytes, videoRemaining, timeoutMs);
+                if (!result.compareAndSet(null, file) && file.video != null) file.video.delete();
             } finally {
                 outstandingReads.decrementAndGet();
             }
@@ -293,12 +303,36 @@ final class SharedIntentReader {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         }
-        FileRead finished = result.get();
-        return finished != null ? finished : FileRead.failure(fallbackName(uri), SharedPayloadStore.REASON_TIMED_OUT);
+        result.compareAndSet(null, FileRead.failure(fallbackName(uri), SharedPayloadStore.REASON_TIMED_OUT));
+        return result.get();
     }
 
-    private static FileRead readOne(ContentResolver resolver, Uri uri, int index, long batchBytes, long timeoutMs) {
+    private static FileRead readOne(ContentResolver resolver, Uri uri, int index, long batchBytes, long videoRemaining, long timeoutMs) {
         Metadata metadata = readMetadata(resolver, uri);
+        String type = readMimeType(resolver, uri).toLowerCase(java.util.Locale.ROOT);
+        String name = metadata.name.toLowerCase(java.util.Locale.ROOT);
+        if ("application/octet-stream".equals(type) || "video/*".equals(type)) {
+            if (name.endsWith(".mov")) type = "video/quicktime";
+            else if (name.endsWith(".mp4") || name.endsWith(".m4v")) type = "video/mp4";
+        }
+        if (type.startsWith("video/")) {
+            if (metadata.size > videoRemaining) return FileRead.failure(metadata.name, SharedPayloadStore.REASON_BATCH_LIMIT);
+            File staged = null;
+            boolean keep = false;
+            try {
+                staged = VideoFiles.destination("video/quicktime".equals(type) ? ".mov" : ".mp4");
+                try (FileOutputStream output = new FileOutputStream(staged)) {
+                    ReadResult read = readBytes(resolver, uri, metadata.size, timeoutMs, output, videoRemaining);
+                    if (read.reason != null) return FileRead.failure(metadata.name, read.reason);
+                }
+                keep = true;
+                return new FileRead(metadata.name, type, null, staged);
+            } catch (IOException | RuntimeException error) {
+                return FileRead.failure(metadata.name, SharedPayloadStore.REASON_UNREADABLE);
+            } finally {
+                if (!keep && staged != null) staged.delete();
+            }
+        }
 
         // Android accepts any shared type; the web layer's attachment rules filter.
         String refusal = SharedPayloadStore.rejectionReason(index, metadata.size, batchBytes, true, true);
@@ -306,14 +340,14 @@ final class SharedIntentReader {
             return FileRead.failure(metadata.name, refusal);
         }
 
-        ReadResult bytes = readBytes(resolver, uri, metadata.size, timeoutMs);
+        ReadResult bytes = readBytes(resolver, uri, metadata.size, timeoutMs, null, SharedPayloadStore.MAX_FILE_BYTES);
         if (bytes.reason != null) {
             // No name or URI: logcat is readable by more than this app on some devices.
             android.util.Log.i("SharedIntent", "Refused a shared file (" + bytes.reason
                 + ", declared=" + metadata.size + ")");
             return FileRead.failure(metadata.name, bytes.reason);
         }
-        return new FileRead(metadata.name, readMimeType(resolver, uri), bytes.data);
+        return new FileRead(metadata.name, type, bytes.data, null);
     }
 
     private static String fallbackName(Uri uri) {
@@ -385,7 +419,9 @@ final class SharedIntentReader {
         ContentResolver resolver,
         Uri uri,
         long declaredSize,
-        long timeoutMs
+        long timeoutMs,
+        FileOutputStream video,
+        long limit
     ) {
         InputStream stream = null;
         Thread watchdog = null;
@@ -414,7 +450,7 @@ final class SharedIntentReader {
             int initialSize = declaredSize > 0 && declaredSize <= SharedPayloadStore.MAX_FILE_BYTES
                 ? (int) declaredSize
                 : CHUNK_BYTES;
-            ByteArrayOutputStream buffer = new ByteArrayOutputStream(initialSize);
+            ByteArrayOutputStream buffer = video == null ? new ByteArrayOutputStream(initialSize) : null;
             byte[] chunk = new byte[CHUNK_BYTES];
             long total = 0;
             int emptyReads = 0;
@@ -432,10 +468,11 @@ final class SharedIntentReader {
                 emptyReads = 0;
                 total += read;
                 // Stop before a too-large file is held in memory in full.
-                if (total > SharedPayloadStore.MAX_FILE_BYTES) {
-                    return ReadResult.failure(SharedPayloadStore.REASON_TOO_LARGE);
+                if (total > limit) {
+                    return ReadResult.failure(video == null ? SharedPayloadStore.REASON_TOO_LARGE : SharedPayloadStore.REASON_BATCH_LIMIT);
                 }
-                buffer.write(chunk, 0, read);
+                if (video != null) video.write(chunk, 0, read);
+                else buffer.write(chunk, 0, read);
             }
             if (timedOut.get()) {
                 // The watchdog closed the stream, which can end the loop like a clean EOF; what
@@ -452,7 +489,7 @@ final class SharedIntentReader {
                 // truncated and must not be attached as if it were the whole file.
                 return ReadResult.failure(SharedPayloadStore.REASON_UNREADABLE);
             }
-            return new ReadResult(buffer.toByteArray(), null);
+            return new ReadResult(buffer == null ? null : buffer.toByteArray(), null);
         } catch (IOException | RuntimeException error) {
             android.util.Log.w("SharedIntent", "A shared file read failed: " + error.getClass().getSimpleName());
             return ReadResult.failure(
@@ -482,11 +519,13 @@ final class SharedIntentReader {
         final String mimeType;
         final byte[] data;
         final String reason;
+        final File video;
 
-        FileRead(String name, String mimeType, byte[] data) {
+        FileRead(String name, String mimeType, byte[] data, File video) {
             this.name = name;
             this.mimeType = mimeType;
             this.data = data;
+            this.video = video;
             this.reason = null;
         }
 
@@ -494,6 +533,7 @@ final class SharedIntentReader {
             this.name = name;
             this.mimeType = null;
             this.data = null;
+            this.video = null;
             this.reason = reason;
         }
 

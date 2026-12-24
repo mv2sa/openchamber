@@ -779,7 +779,12 @@ share's draft is an ordinary draft again.
 
 The share leaves its files, text and the names the native side refused in
 `input-store.pendingDraftContent`, addressed by the draft's id. Taking it there
-calls its `accept`, which tells the native side the draft holds it.
+calls its `accept`, which tells the native side the draft holds it. For a
+share containing staged video, acceptance waits until the last local file
+read or video choice settles. Accepting sooner deletes the source.
+`ChatInput` subscribes to the draft's video queue in `useComposerRows`
+before consuming a share. Both effects can run on the same commit. Reversing
+their order loses the choice on the first render of a new draft.
 `usePendingSharedDraftContent` applies it from the composer that renders that
 draft, and only once the composer's column shows no session. The column renders
 the deferred selection (`chatColumnSession`, `sync/DOCUMENTATION.md` "Session
@@ -790,7 +795,10 @@ under that session's draft and the draft would look empty.
 Files go through `attachSharedFiles`, not `attachFilesWithCitation`, and reach
 OpenCode only at Send:
 
-- Every file names the share's draft identity and attaches with
+- Staged videos use the same per-composer offer as picked clips. Choosing
+  Compress or Attach original attaches to the active share draft. Changing
+  drafts cancels the offer. Videos with no choice follow normal shared intake.
+- Other files name the share's draft identity and attach with
   `addAttachedFile(..., { shared: true })`. It lands in that draft even when the
   user opened something else while it was read, and a HEIC the decoder cannot
   read is held for Send like a dropped one (`sync/DOCUMENTATION.md`). Each

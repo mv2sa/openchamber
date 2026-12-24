@@ -46,6 +46,7 @@ function Probe({ text, attachedFiles = [], sessionPhase = 'busy' }: ProbeProps) 
         btwComposerSessionId: null,
         currentSessionId: SESSION_ID,
         newSessionDraftOpen: false,
+        newSessionDraft: { draftId: 0, open: false, directoryOverride: null, parentID: null, target: 'project' as const },
         currentSessionDirectoryForSync: DIR,
         currentDirectory: DIR,
         snippetDirectory: DIR,

@@ -149,12 +149,31 @@ public class SharedFilesPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandler
 
     // MARK: Payload
 
-    /// The shape `parseSharedFiles` reads. Each stored file is at most 10 MB, 32 MB per share.
+    func pendingVideo(named name: String) -> URL? {
+        queue.sync {
+            guard let handedId else { return nil }
+            return inbox?.load(id: handedId)?.video(named: name)
+        }
+    }
+
+    /// Large movies stay in the inbox until the page accepts or cancels.
     private static func payload(_ share: StoredShare) -> [String: Any] {
-        var files: [[String: String]] = []
+        var files: [[String: Any]] = []
         var rejected = share.manifest.rejected.map { ["name": $0.name, "reason": $0.reason.rawValue] }
         for file in share.manifest.files {
             let url = share.directory.appendingPathComponent(file.stored)
+            if let video = share.video(named: file.stored),
+               let size = (try? video.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+               size > 0, Int64(size) <= ShareLimits.maxVideoBytes {
+                files.append(["name": file.name, "mimeType": file.mimeType, "path": video.path, "size": size])
+                continue
+            }
+            // Previously saved shares use numeric names, including small video files.
+            guard Int(file.stored) != nil, let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+                  Int64(size) <= ShareLimits.maxFileBytes else {
+                rejected.append(["name": file.name, "reason": ShareRefusal.unreadable.rawValue])
+                continue
+            }
             guard let data = try? Data(contentsOf: url), !data.isEmpty else {
                 rejected.append(["name": file.name, "reason": ShareRefusal.unreadable.rawValue])
                 continue

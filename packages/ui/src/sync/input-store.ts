@@ -15,25 +15,29 @@ import {
   PATH_NOTE_MEDIA_TYPE,
   prepareAttachmentFile,
   prepareAttachmentFiles,
-  SAVED_COPY_DETAIL,
-  savedFileNoteText,
   VIDEO_EXTENSION,
   withRestoredPathNoteMarker,
 } from "./attachment-files"
-import { probeVideoMetadata, type VideoMetadata } from "@/lib/video/metadata"
+import { probeVideoMetadata } from "@/lib/video/metadata"
+import { prepareFileReference, prepareSavedCopyNote, prepareTranscriptNotes, readFileAsDataUrl } from "./attachment-notes"
 import { getChatDraftIdentityKey, subscribeChatDraftDeletion, type ChatDraftIdentity } from "@/lib/chatDraftPersistence"
 import { isElectronShell, pathForDroppedFile } from "@/lib/desktop"
 import { discardWindowAttachmentDraft, readWindowAttachmentDraft, saveWindowAttachmentDrafts, type WindowAttachmentEdit } from "./windowAttachmentDrafts"
 import { assignFileAttachmentFilenames, attachmentBasename } from "@/lib/attachmentIdentity"
 import { formatFileSize } from "@/lib/fileSize"
 import { formatMessage, useI18nStore } from "@/lib/i18n/store"
-import type { RejectedSharedFile } from "@/lib/nativeSharedFiles"
+import type { RejectedSharedFile, SharedFile } from "@/lib/nativeSharedFiles"
 import { OpencodeApiError, opencodeClient } from "@/lib/opencode/client"
 import { captureRuntimeInstance } from "@/lib/runtime-switch"
+import { heldGroup, videoFrameActions, videoOwner } from "./video-frames"
 
 const FILE_URI_PREFIX = "file://"
 export const MAX_INLINE_ATTACHMENT_BYTES = 10 * 1024 * 1024
 export const MAX_SAVED_ATTACHMENT_BYTES = 100 * 1024 * 1024
+const localVideoReferences = new WeakMap<AttachedFile, File>()
+export const localVideoFile = (file: AttachedFile): File | undefined =>
+  file.source === "local" && file.mimeType.startsWith("video/") && file.file.size > 0 && file.file.size <= MAX_SAVED_ATTACHMENT_BYTES
+    ? file.file : localVideoReferences.get(videoOwner(file))
 const MAX_ATTACHMENT_PREPARATION_ATTEMPTS = 3
 const INTAKE_REDACTED_FILENAME = /\.(har|ipynb)$/i
 const pendingVSCodeSelectionKeys = new Set<string>()
@@ -104,18 +108,6 @@ const hasGeneratedFilenameCollision = (filenames: string[], attachedFiles: Attac
   return filenames.some((filename) => attachedFilenames.has(filename.toLowerCase()))
 }
 
-const readFileAsDataUrl = (file: File, mime: string): Promise<string> => new Promise((resolve, reject) => {
-  const reader = new FileReader()
-  reader.onload = () => {
-    const value = typeof reader.result === "string" ? reader.result : ""
-    const commaIndex = value.indexOf(",")
-    resolve(commaIndex === -1 ? value : `data:${mime};base64,${value.slice(commaIndex + 1)}`)
-  }
-  reader.onerror = () => reject(reader.error ?? new Error("Failed to read file"))
-  reader.onabort = () => reject(new Error("File read aborted"))
-  reader.readAsDataURL(file)
-})
-
 export const prepareLocalAttachments = async (
   file: File,
   reservedFilenames: Iterable<string> = [],
@@ -165,44 +157,12 @@ const prepareBinaryAttachment = async (file: File, inline = true): Promise<Attac
   }
 }
 
-const prepareFileReference = async (file: File, path: string, video?: VideoMetadata): Promise<AttachedFile> => {
-  const note = new File([fileReferenceNoteText(path, formatFileSize(file.size), video)], file.name, { type: "text/plain" })
-  return {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-    file: note,
-    dataUrl: await readFileAsDataUrl(note, PATH_NOTE_MEDIA_TYPE),
-    mimeType: "text/plain",
-    filename: file.name,
-    size: file.size,
-    source: "local",
-    agentPath: path,
-    serverPath: path,
-  }
-}
-
-const prepareSavedCopyNote = async (attached: AttachedFile, path: string, video?: VideoMetadata): Promise<AttachedFile> => {
-  const note = new File(
-    [savedFileNoteText(attached.filename, path, SAVED_COPY_DETAIL, video)],
-    attached.filename,
-    { type: "text/plain" },
-  )
-  return {
-    id: `${attached.id}-saved-copy`,
-    file: note,
-    dataUrl: await readFileAsDataUrl(note, PATH_NOTE_MEDIA_TYPE),
-    mimeType: "text/plain",
-    filename: attached.filename,
-    size: video?.sizeBytes ?? note.size,
-    source: "local",
-    agentPath: path,
-    serverPath: path,
-  }
-}
-
 type HeldSaveOptions = {
   signal?: AbortSignal
+  isSendCurrent?: () => boolean
   onProgress?: (file: AttachedFile, loaded: number) => void
   mediaInputs?: readonly string[]
+  transcripts?: ReadonlyMap<AttachedFile, string>
 }
 
 const saveHeldFiles = async (
@@ -210,14 +170,15 @@ const saveHeldFiles = async (
   target: ChatDraftIdentity | null,
   directory: string | undefined,
   sentIds: ReadonlySet<string>,
-  { signal, onProgress, mediaInputs }: HeldSaveOptions = {},
+  { signal, onProgress, mediaInputs, transcripts, isSendCurrent }: HeldSaveOptions = {},
 ): Promise<string[]> => {
   const isCurrentRuntime = captureRuntimeInstance()
   const held = attachedFilesFor(get(), target).filter((file) => sentIds.has(file.id) && (file.saveOnSend || file.saveCopyOnSend))
   const failed: string[] = []
-  const replacements = new Map<string, AttachedFile[]>()
+  const replacements = new Map<AttachedFile, AttachedFile[]>()
   for (const file of held) {
     signal?.throwIfAborted()
+    if (isSendCurrent && !isSendCurrent()) return failed
     onProgress?.(file, 0)
     try {
       const modality = getAttachmentInputModality(file.mimeType)
@@ -234,9 +195,9 @@ const saveHeldFiles = async (
       if (file.saveCopyOnSend || sendMedia) {
         const { saveOnSend: _reference, saveCopyOnSend: _copy, ...sent } = file
         if (!sent.dataUrl) sent.dataUrl = await readFileAsDataUrl(file.file, file.mimeType)
-        replacements.set(file.id, [sent, await prepareSavedCopyNote(file, path, video)])
+        replacements.set(videoOwner(file), [sent, await prepareSavedCopyNote(file, path, video)])
       } else {
-        replacements.set(file.id, [{
+        replacements.set(videoOwner(file), [{
           ...await prepareFileReference(file.file, path, video),
           id: file.id,
           filename: file.filename,
@@ -250,9 +211,22 @@ const saveHeldFiles = async (
     }
   }
   signal?.throwIfAborted()
+  if (isSendCurrent && !isSendCurrent()) return failed
   const files = attachedFilesFor(get(), target)
-  if (!failed.length && isCurrentRuntime() && files.some((file) => replacements.has(file.id))) {
-    get().setAttachedFiles(files.flatMap((file) => replacements.get(file.id) ?? [file]), target ?? undefined)
+  if (!failed.length && isCurrentRuntime() && (replacements.size || transcripts?.size)) {
+    const byOwner = new Map<AttachedFile, string>()
+    transcripts?.forEach((text, clip) => byOwner.set(videoOwner(clip), text))
+    const notes = prepareTranscriptNotes(files.map(videoOwner), byOwner)
+    const transcriptsToSend: AttachedFile[] = []
+    const saved = files.flatMap((file) => {
+      const owner = videoOwner(file)
+      const group = heldGroup(file, replacements.get(owner))
+      const note = notes.get(owner)
+      if (!note) return group
+      transcriptsToSend.push(note)
+      return group.map((part) => ({ ...part, sourceDocumentId: note.sourceDocumentId }))
+    })
+    get().setAttachedFiles([...saved, ...transcriptsToSend], target ?? undefined)
   }
   return failed
 }
@@ -286,7 +260,7 @@ export type VSCodeActiveEditorFile = {
 
 export type PendingDraftContent = {
   draftId: number
-  files: File[]
+  files: SharedFile[]
   text: string | null
   rejected: RejectedSharedFile[]
   accept?: () => void
@@ -301,7 +275,7 @@ export type AddAttachedFileOptions = {
 
 export type PendingInputMode = "replace" | "append" | "append-inline" | "slash-command"
 
-export type InputState = {
+export type InputState = ReturnType<typeof videoFrameActions> & {
   pendingComposerRestore: {
     target: ChatDraftIdentity
     text: string
@@ -339,7 +313,7 @@ export type InputState = {
   consumePendingPresetSubmit: () => { text: string; type: "command" | "skill" } | null
   requestDraftSubmit: (draftId: number, text: string) => void
   consumePendingDraftSubmit: (draftId: number | null) => string | null
-  requestDraftContent: (draftId: number, content: { files: File[]; text?: string | null; rejected?: RejectedSharedFile[]; accept?: () => void }) => void
+  requestDraftContent: (draftId: number, content: { files: SharedFile[]; text?: string | null; rejected?: RejectedSharedFile[]; accept?: () => void }) => void
   consumePendingDraftContent: (draftId: number | null) => Omit<PendingDraftContent, "draftId"> | null
   requestDraftDictation: (draftId: number) => void
   consumePendingDraftDictation: (draftId: number) => boolean
@@ -370,6 +344,7 @@ export type InputState = {
 type RestoredAttachment = { url: string; mimeType: string; filename: string; size?: number; draftAttachmentId?: string }
 
 export const useInputStore = create<InputState>()((set, get) => ({
+  ...videoFrameActions(set),
   pendingComposerRestore: null,
   consumePendingComposerRestore: (target) => {
     const pending = get().pendingComposerRestore
@@ -575,6 +550,7 @@ export const useInputStore = create<InputState>()((set, get) => ({
     }
     const attachReference = async (path: string): Promise<boolean> => {
       const reference = await prepareFileReference(file, path, video ? await probeVideoMetadata(file) : undefined)
+      if (video && file.size <= MAX_SAVED_ATTACHMENT_BYTES) localVideoReferences.set(reference, file)
       return isStale() ? false : land([reference])
     }
     const assertUploadSize = (source: File) => {

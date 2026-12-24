@@ -578,6 +578,24 @@ describe('sendMessage captured target', () => {
     expect(calls[0].directory).toBe('/captured/project');
   });
 
+  test('the first prompt carries the original video path and selected JPEGs in order', async () => {
+    const previous = useConfigStore.getState().getModelMetadata;
+    useConfigStore.setState({ getModelMetadata: (providerId, id) => ({ providerId, id, modalities: { input: ['text', 'image'] } }) });
+    try {
+      const frames = [0, 1200, 3050].map(ms => ({ ms, pinned: ms === 1200, url: `data:image/jpeg;base64,${btoa(`frame-${ms}`)}` }));
+      const attachment = { ...vscodeFileAttachment('video', '/repo/clip.mp4', 'clip.mp4', 1024), videoFrames: { count: 3, frames } };
+      await useSessionUIStore.getState().sendMessage('Watch', 'provider-a', 'model-a', undefined, [attachment]);
+      expect(calls).toHaveLength(1);
+      const [note, ...images] = calls[0].files;
+      const text = atob(note.url.split(',')[1]);
+      expect(text).toContain('/repo/clip.mp4');
+      expect(text).toContain('0:00.000, 0:01.200 (user-selected), 0:03.050');
+      expect(images.map(({ mime, url }) => [mime, url])).toEqual(frames.map(({ url }) => ['image/jpeg', url]));
+    } finally {
+      useConfigStore.setState({ getModelMetadata: previous });
+    }
+  });
+
   test('uses the VS Code file size for direct video and keeps an unknown-size reference path-only', async () => {
     const previous = useConfigStore.getState().getModelMetadata;
     useConfigStore.setState({ getModelMetadata: (providerId, id) => ({ providerId, id, modalities: { input: ['text', 'video'] } }) });

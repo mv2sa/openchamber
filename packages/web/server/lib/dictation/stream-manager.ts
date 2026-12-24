@@ -12,6 +12,7 @@ import { CORRECTION_TIMEOUT_MS } from './transcript-correction.js';
 import type { CorrectionOptions } from './transcript-correction.js';
 
 export interface DictationStartOptions {
+  recording?: unknown;
   provider?: unknown;
   language?: unknown;
   localModel?: unknown;
@@ -76,6 +77,7 @@ export interface DictationStreamState {
   receivedChunks: Map<number, Buffer>;
   nextSeqToForward: number;
   ackSeq: number;
+  ackDeferred: boolean;
   segmentMinBytes: number;
   segmentMaxBytes: number;
   pauseFrameSamples: number;
@@ -108,6 +110,7 @@ const DEFAULT_IDLE_RELEASE_MS = 5 * 60 * 1000;
 const STREAM_RELEASED = 'stream_released';
 const DEFAULT_SEGMENT_MIN_SECONDS = 15;
 const DEFAULT_SEGMENT_MAX_SECONDS = 25;
+const MAX_PENDING_RECORDING_SEGMENTS = 2;
 const REMOTE_SEGMENT_MIN_SECONDS = 60;
 const REMOTE_SEGMENT_MAX_SECONDS = 120;
 const FINAL_TIMEOUT_MAX_MS = 5 * 60 * 1000;
@@ -248,7 +251,7 @@ export class DictationStreamManager {
       return false;
     }
     state.idleTimer.refresh();
-    this.emitAck(dictationId, state.ackSeq);
+    this.acknowledgeAudio(state);
     return true;
   }
 
@@ -321,6 +324,7 @@ export class DictationStreamManager {
         state.pendingAudioBySegmentId.set(segmentId, committedBytes);
       }
 
+      if (state.ackDeferred) this.acknowledgeAudio(state);
       this.maybeFinalizeStream(dictationId);
     });
 
@@ -333,6 +337,7 @@ export class DictationStreamManager {
       if (isFinal) {
         state.finalTranscriptSegmentIds.add(segmentId);
         state.pendingAudioBySegmentId.delete(segmentId);
+        if (state.ackDeferred) this.acknowledgeAudio(state);
       }
 
       const orderedIds = state.committedSegmentIds.includes(segmentId)
@@ -376,6 +381,7 @@ export class DictationStreamManager {
       receivedChunks: new Map(),
       nextSeqToForward: 0,
       ackSeq: -1,
+      ackDeferred: false,
       segmentMinBytes: secondsToPcm16Bytes(segmentMinSeconds, stt.requiredSampleRate),
       segmentMaxBytes: secondsToPcm16Bytes(segmentMaxSeconds, stt.requiredSampleRate),
       pauseFrameSamples: Math.max(1, Math.round((stt.requiredSampleRate * PAUSE_FRAME_MS) / 1000)),
@@ -418,7 +424,7 @@ export class DictationStreamManager {
     }
 
     if (seq < state.nextSeqToForward) {
-      this.emitAck(dictationId, state.ackSeq);
+      this.acknowledgeAudio(state);
       return;
     }
 
@@ -457,7 +463,7 @@ export class DictationStreamManager {
       state.ackSeq = state.nextSeqToForward - 1;
     }
 
-    this.emitAck(dictationId, state.ackSeq);
+    this.acknowledgeAudio(state);
     this.maybeSealStreamFinish(dictationId);
     this.maybeFinalizeStream(dictationId);
   }
@@ -508,6 +514,16 @@ export class DictationStreamManager {
 
   handleCancel(dictationId: string) {
     this.cleanupStream(dictationId);
+  }
+
+  recordingAtCapacity(state: DictationStreamState) {
+    return state.resumeOptions.recording &&
+      state.pendingCommits + state.pendingAudioBySegmentId.size >= MAX_PENDING_RECORDING_SEGMENTS;
+  }
+
+  acknowledgeAudio(state: DictationStreamState) {
+    state.ackDeferred = this.recordingAtCapacity(state);
+    if (!state.ackDeferred) this.emitAck(state.dictationId, state.ackSeq);
   }
 
   emitAck(dictationId: string, ackSeq: number) {
@@ -626,6 +642,7 @@ export class DictationStreamManager {
   }
 
   commitSegment(state: DictationStreamState, segmentBytes: number) {
+    if (this.recordingAtCapacity(state)) throw new Error('Too many pending transcription segments');
     state.pendingCommits += 1;
     state.pendingCommitBytes.push(segmentBytes);
     try {

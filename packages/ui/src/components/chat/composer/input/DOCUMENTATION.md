@@ -34,17 +34,37 @@ preferences are inputs to these owners.
   until the transport reports bytes sent. Cancel and changing servers abort
   the write. A failed write leaves the draft intact, and a 413 points to the
   upload limits on the server and reverse proxy.
-- `useComposerFileIntake` queues video choices by composer. `AttachmentDownscaleRow`
-  shows one choice at a time. Send and Queue check for outstanding choices
-  and conversions, including when they resume after a file read or upload, and
-  the button that sends or queues stays disabled until the last one settles.
-  Canceling an earlier upload leaves the video choice in place. Only Compress
-  starts the worker. The usual intake path attaches the result or the original
-  the user chose. On the local desktop a file with a native path skips the
-  choice above the upload limit and attaches as a path. Video citations append at the end to preserve text selected
-  during compression. Changing drafts or servers and unmounting the composer
-  cancel the queue. Moving one draft to another folder keeps it, by the same
-  rule `useComposerDraft` uses to move attachments. See `lib/video/DOCUMENTATION.md` for the limits.
+- Narration consent lives on one in-memory clip and names its dictation
+  destination. Frame edits retain that clip's consent. A restored attachment
+  cannot recover consent from its name or ID. The checked row names the OpenChamber server for local
+  transcription, OpenCode or just the configured server's hostname. Keep
+  the full destination in the consent check, even when the displayed host
+  stays the same. Attach, editing the choice and restoring a draft open no
+  speech connection. Send, Queue and parallel launch transcribe selected
+  cited clips once during held-file preparation. Queue execution and parallel
+  targets reuse the resulting text. Shell input, guest commands and local
+  actions skip transcription. Cancel, editing the caption and switching
+  drafts stop speech and leave submission to the next explicit Send.
+  Failure keeps the video and other clips' transcripts. Transcripts share
+  citation membership with their source and follow all video groups so the
+  model's saved-copy check still finds the note next to the original.
+- `useComposerVideoOffer` scopes video choices to one composer and draft.
+  `AttachmentDownscaleRow` shows one choice at a time. Only Compress starts
+  the worker or native encoder. The result stays local until Send. A Send during compression
+  waits for the clip and, in a new chat, the first project choice. It runs
+  once through ordinary submission after the attachment and its citation
+  reach the composer. Queue, presets and earlier uploads cannot arm a send.
+  An unresolved second choice blocks it. Cancel, leaving the page, switching
+  drafts, projects or servers and unmounting the composer drop the intent.
+  A changed message keeps the clip for the next explicit Send. The pending
+  Send subscribes to edits during preparation so an edit also aborts audio
+  extraction, an active speech connection and remaining uploads. A held video
+  still requires a project on retry. Recheck the pending Send before each
+  upload and after waits, including when a permission reply queues it. Video citations
+  append at the end to preserve text selected during compression. See
+  `lib/video/DOCUMENTATION.md` for the limits.
+  A local desktop path above the upload limit bypasses compression. Moving
+  a draft keeps unsubmitted video choices and preserves the active job.
 - A send or queue that resumes through a handler ref after a wait (files still
   being read, held files being saved, a space starting, open permissions or
   forms being dismissed before a send turns into a queue) passes the draft key
@@ -138,6 +158,9 @@ preferences are inputs to these owners.
   the reason, never the model.
 - A click on a video chip plays the held `File`, which works before the upload
   has a data URL. The preview drops that file once its close finishes.
+  When an image model will receive a path, the chip opens the frame picker
+  in the viewer. Only the chip shows the current count in the draft. Each
+  edit belongs to that attachment ID and file. Closing stops pending work.
 - Mentioned documents and images convert at send or queue time because later
   queue delivery cannot read those sources. Queue capture resolves confirmed
   mentions, snippets and context against what the user saw when typing.
@@ -280,7 +303,11 @@ preferences are inputs to these owners.
 On phones, the pill and the editor can replace each other during compression.
 The queue follows the stable composer ref and `videoDraftKey` so the worker
 survives that swap and cannot attach its result to a different draft.
-Only the row subscribes to progress.
+Only the row subscribes to progress. The composer updates on a change of
+stage so the same Send button works even with an empty caption. A first
+project choice can move the same new draft to a different attachment slot.
+The pending send follows that one move and checks the attached file ID
+before upload. It never uses a previous project's directory as a fallback.
 
 ### Why the file picker keeps one node and not one per composer variant
 

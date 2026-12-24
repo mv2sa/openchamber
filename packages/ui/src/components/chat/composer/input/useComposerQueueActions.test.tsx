@@ -8,13 +8,17 @@ import { getChatDraftIdentityKey, readChatDraft, writeChatDraft, type ChatDraftI
 import { useHeldQueuedSendRestore } from '@/hooks/useHeldQueuedSendRestore';
 import { useHeldQueuedSendStore } from '@/stores/useHeldQueuedSendStore';
 import { useInputStore } from '@/sync/input-store';
+import { attachmentsCitedIn } from '@/lib/attachmentIdentity';
+import { narrationFixture } from './videoNarration.test-utils';
+import { createComposerText } from '../state/composerText';
 import type { MessageQueueTarget, QueuedMessage } from '@/stores/messageQueueStore';
 import type { ComposerSendHandlers } from './composerSendHandlers';
 import { useComposerQueueActions } from './useComposerQueueActions';
-import { offerComposerVideo, useComposerVideoOffer, videoDraftKey } from './useComposerFileIntake';
+import { offerComposerVideo } from './useComposerFileIntake';
+import { useComposerVideoOffer } from '@/hooks/useComposerVideoOffer';
 import type { ComposerReference } from '../composerReferences';
 
-type Session = { identity: ChatDraftIdentity; target: MessageQueueTarget; text: string; references?: ComposerReference[]; reveal?: React.Dispatch<React.SetStateAction<string | null>> };
+type Session = { identity: ChatDraftIdentity; target: MessageQueueTarget; text: string; inputMode?: 'normal' | 'shell'; references?: ComposerReference[]; reveal?: React.Dispatch<React.SetStateAction<string | null>> };
 const sessionA: Session = {
     identity: { runtimeKey: 'runtime', directory: '/repo', sessionId: 'ses_a' },
     target: { runtimeKey: 'runtime', directory: '/repo', sessionId: 'ses_a' },
@@ -34,6 +38,7 @@ let fileReadsPending = false;
 let fileReadWaits = 0;
 let queueActions: ReturnType<typeof useComposerQueueActions>;
 let composerMessage = '';
+let liveText = createComposerText('');
 let takenForEdit: QueuedMessage | null = null;
 let takeForEdit: Promise<void> = Promise.resolve();
 const shownDraft: React.RefObject<ChatDraftIdentity | null> = { current: null };
@@ -65,18 +70,21 @@ const waitForPendingAttachments = async (): Promise<boolean> => {
 };
 
 function Probe({ session }: { session: Session }) {
+    const composerText = React.useMemo(() => createComposerText(session.text), [session.text]);
+    liveText = composerText;
     useHeldQueuedSendRestore(getChatDraftIdentityKey(session.identity), null);
-    useComposerVideoOffer(composerRef, videoDraftKey(session.identity, null));
+    useComposerVideoOffer(composerRef, getChatDraftIdentityKey(session.identity), null);
     React.useEffect(() => { shownDraft.current = session.identity; }, [session.identity]);
     queueActions = useComposerQueueActions({
         inlineContext: {
-            isMobileCommentOpen: () => false, hasDrafts: false, attachmentsToSend: () => [],
+            isMobileCommentOpen: () => false, hasDrafts: false,
+            attachmentsToSend: (text) => attachmentsCitedIn(text, useInputStore.getState().getAttachedFiles(session.identity)),
             inlineDraftTarget: null, consumeDrafts: () => [],
         },
         attachmentWork: { waitForPendingAttachments },
         largePasteState: { largeTextPasteOffer: null },
         i18n: { t: (key) => key },
-        draftText: { setMessage: (next: string) => { composerMessage = next; }, currentChatDraftIdentityRef: shownDraft },
+        draftText: { composerText, setMessage: (next: string) => { composerMessage = next; }, currentChatDraftIdentityRef: shownDraft },
         draftHistory: {
             restoreDraft: (target, text) => { restoredDrafts.push({ sessionId: target?.sessionId, text }); },
             clearDraft: (target) => {
@@ -87,9 +95,9 @@ function Probe({ session }: { session: Session }) {
         },
         editorState: { composerRef },
         sendHandlers,
-        sendAvailability: { getCurrentInputSnapshot: () => ({ message: session.text, hasContent: true }) },
+        sendAvailability: { getCurrentInputSnapshot: () => ({ message: composerText.get(), hasContent: true }) },
         sessionScope: {
-            currentSessionId: session.identity.sessionId, inputMode: 'normal',
+            currentSessionId: session.identity.sessionId, inputMode: session.inputMode ?? 'normal',
             sendHeldByMissingFolderRef: { current: () => false },
             consumePendingSyntheticParts: (target, only) => useInputStore.getState().consumePendingSyntheticParts(target, only),
             projectActionsRef: { current: null }, clearAttachedFiles: () => {}, chatDraftIdentity: session.identity,
@@ -109,7 +117,8 @@ function Probe({ session }: { session: Session }) {
             },
         },
         language: {
-            guestCommands: [], readSessionMentionsBeforeSend: async () => true, linkedReferences: session.references ?? [],
+            guestCommands: [{ guestId: 'demo', guestName: 'Demo', command: { name: 'task' } }],
+            readSessionMentionsBeforeSend: async () => true, linkedReferences: session.references ?? [],
             setOpenSharedPageKey: session.reveal ?? (() => {}),
             availableSkills: [], referenceLinksIn: () => [], sessionMentionsIn: () => [], rememberSessionMentions: () => {},
         },
@@ -161,6 +170,36 @@ beforeEach(() => {
     render(sessionA);
 });
 
+test('editing during narration prevents Queue from taking the replacement text', async () => {
+    const f = narrationFixture(getChatDraftIdentityKey(sessionA.identity));
+    try {
+        f.select();
+        render({ ...sessionA, text: 'Watch [clip.mp4]' });
+        f.finish.mockImplementationOnce(async () => { liveText.set('new caption'); return { text: 'late' }; });
+        await act(async () => { await queueActions.handleQueueMessage(); });
+        expect(f.cancel).toHaveBeenCalledTimes(1);
+        expect(f.write).not.toHaveBeenCalled();
+        expect(queuedInputs).toHaveLength(0);
+        expect(liveText.get()).toBe('new caption');
+    } finally { f.restore(); }
+});
+
+test('Queue prepares the transcript once before handing the message to the queue', async () => {
+    const f = narrationFixture(getChatDraftIdentityKey(sessionA.identity));
+    try {
+        f.select();
+        render({ ...sessionA, text: 'Watch [clip.mp4]' });
+        expect(f.start).not.toHaveBeenCalled();
+        await act(async () => { await queueActions.handleQueueMessage(); });
+        expect(f.start).toHaveBeenCalledTimes(1);
+        expect(queuedInputs[0]).toMatchObject({
+            attachments: [{ filename: 'clip.mp4', agentPath: '/repo/clip.mp4' }, {
+                filename: 'clip.mp4.transcript.txt', mimeType: 'text/plain',
+            }],
+        });
+    } finally { f.restore(); }
+});
+
 test('queueing stops on a pending page, then keeps its position with a marker when ready', async () => {
     const link = 'https://share.test/p/rp_1';
     const text = `explain ${link} please`;
@@ -187,6 +226,20 @@ afterEach(() => {
 });
 
 describe('queueing while picked files are still read', () => {
+    test('a deferred video Send loses its queue fallback when the draft changes during intake', async () => {
+        fileReadsPending = true;
+        let current = true;
+        const pending = queueActions.handleQueueMessage(getChatDraftIdentityKey(sessionA.identity), {
+            id: 'video', isCurrent: () => current, onInvalidate: () => () => {},
+        });
+        await Promise.resolve();
+        expect(fileReadWaits).toBe(1);
+        current = false;
+        render({ ...sessionA, text: 'unfinished' });
+        await finishFileReads();
+        await pending;
+        expect(queued).toEqual([]);
+    });
     test('a video picked during a file read stops both resumed and fresh Queue actions', async () => {
         fileReadsPending = true;
         const pending = queueActions.handleQueueMessage();
@@ -195,7 +248,7 @@ describe('queueing while picked files are still read', () => {
         let offer: ReturnType<typeof offerComposerVideo>;
         act(() => {
             offer = offerComposerVideo(composerRef, {
-                draftKey: videoDraftKey(sessionA.identity, null),
+                draftKey: getChatDraftIdentityKey(sessionA.identity), newDraftId: null,
                 file: new File(['video'], 'clip.mp4', { type: 'video/mp4' }),
                 target: { bytes: 20 * 1024 * 1024, resolution: 720 }, t: (key) => key, attach: async () => {},
             });
@@ -265,6 +318,19 @@ describe('queueing while picked files are still read', () => {
         await finishFileReads();
         expect(queued).toEqual([{ sessionId: 'ses_b', content: 'unsent draft in B' }]);
     });
+
+    for (const [inputMode, message] of [['shell', 'echo'], ['normal', '/undo'], ['normal', '/task']] as const) {
+        test(`Queue skips speech preparation for ${message}`, async () => {
+            const f = narrationFixture(getChatDraftIdentityKey(sessionA.identity));
+            try {
+                f.select();
+                render({ ...sessionA, inputMode, text: `${message} [clip.mp4]` });
+                await act(async () => { await queueActions.handleQueueMessage(); });
+                expect(f.workers).toHaveLength(0);
+                expect(f.start).not.toHaveBeenCalled();
+            } finally { f.restore(); }
+        });
+    }
 
     test('a command picked up by the queue is handed to Send with its draft free', async () => {
         const handed: Array<string | null | undefined> = [];

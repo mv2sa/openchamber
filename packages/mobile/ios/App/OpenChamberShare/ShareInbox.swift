@@ -11,6 +11,7 @@ enum ShareLimits {
     static let maxFiles = 8
     static let maxFileBytes: Int64 = 10 * 1024 * 1024
     static let maxBatchBytes: Int64 = 32 * 1024 * 1024
+    static let maxVideoBytes: Int64 = 1024 * 1024 * 1024
     static let perFileSeconds: TimeInterval = 15
     static let perShareSeconds: TimeInterval = 30
 }
@@ -28,18 +29,28 @@ enum ShareRefusal: String, Codable {
 /// Running admission of one share's files, in the order they were shared.
 struct ShareBudget {
     private(set) var acceptedBytes: Int64 = 0
+    private(set) var videoBytes: Int64 = 0
 
     /// Items past the eighth are refused before anything is read.
     static func admits(index: Int) -> Bool {
         index < ShareLimits.maxFiles
     }
 
-    mutating func admit(size: Int64) -> ShareRefusal? {
+    mutating func admit(size: Int64, video: Bool = false) -> ShareRefusal? {
         if size <= 0 { return .unreadable }
+        if video {
+            if size > ShareLimits.maxVideoBytes - videoBytes { return .batchLimit }
+            videoBytes += size
+            return nil
+        }
         if size > ShareLimits.maxFileBytes { return .tooLarge }
         if acceptedBytes + size > ShareLimits.maxBatchBytes { return .batchLimit }
         acceptedBytes += size
         return nil
+    }
+
+    mutating func release(size: Int64, video: Bool) {
+        if video { videoBytes -= size } else { acceptedBytes -= size }
     }
 }
 
@@ -65,6 +76,15 @@ struct StoredShare {
     let id: String
     let manifest: ShareManifest
     let directory: URL
+
+    func video(named name: String) -> URL? {
+        let leaf = URL(fileURLWithPath: name)
+        guard leaf.lastPathComponent == name,
+              UUID(uuidString: leaf.deletingPathExtension().lastPathComponent) != nil,
+              ["mov", "mp4"].contains(leaf.pathExtension),
+              manifest.files.contains(where: { $0.stored == name && $0.mimeType.hasPrefix("video/") }) else { return nil }
+        return directory.appendingPathComponent(name)
+    }
 }
 
 /// A share being written. Invisible to the app until `commit` renames it into place.
@@ -91,12 +111,19 @@ final class ShareDraft {
         let folder = staging.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let staged = folder.appendingPathComponent("file")
-        try FileManager.default.copyItem(at: source, to: staged)
+        do {
+            try FileManager.default.copyItem(at: source, to: staged)
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw error
+        }
         return staged
     }
 
     func adopt(staged: URL, name: String, mimeType: String) throws {
-        let stored = String(files.count)
+        let stored = mimeType.hasPrefix("video/")
+            ? UUID().uuidString + (mimeType == "video/quicktime" ? ".mov" : ".mp4")
+            : String(files.count)
         try FileManager.default.moveItem(at: staged, to: directory.appendingPathComponent(stored))
         try? FileManager.default.removeItem(at: staged.deletingLastPathComponent())
         files.append(.init(name: name, mimeType: mimeType, stored: stored))

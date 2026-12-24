@@ -23,6 +23,7 @@ export interface MobilePillComposerProps {
     sessionId: string | null;
     newSessionDraftOpen: boolean;
     hasContent: boolean;
+    canSend?: boolean;
     isVSCode: boolean;
     canAbort: boolean;
     canQueueFollowUp: boolean;
@@ -75,6 +76,7 @@ export function MobilePillComposer(props: MobilePillComposerProps) {
     } = props;
     const canPrimaryAction = hasContent && Boolean(currentSessionId || newSessionDraftOpen);
     const offline = useChatActionUnavailable();
+    const sendDisabled = offline || props.canSend === false;
     const stopLabel = t(offline ? 'connection.unavailable.reconnectToStop' : 'chat.chatInput.actions.stopGeneratingAria');
     const queuesFollowUp = useMessageQueueStore((state) => state.followUpBehavior) === 'queue';
     const sendLabel = t(offline ? 'connection.unavailable.reconnectToSend' : canAbort && queuesFollowUp ? 'chat.chatInput.actions.queueMessageAria' : 'chat.chatInput.actions.sendMessageAria');
@@ -181,12 +183,12 @@ export function MobilePillComposer(props: MobilePillComposerProps) {
                     <button
                         type="button"
                         className={cn(footerIconButtonClass, mobileSendTarget)}
-                        disabled={offline}
+                        disabled={sendDisabled}
                         onClick={onPrimaryAction}
                         title={sendLabel}
                         aria-label={sendLabel}
                     >
-                        <span className="oc-action-disc size-7" data-idle={offline ? '' : undefined}>
+                        <span className="oc-action-disc size-7" data-idle={sendDisabled ? '' : undefined}>
                             <Icon name={!offline && canQueueFollowUp && queuesFollowUp ? 'time' : 'arrow-up'} className={cn(sendIconSizeClass)} />
                         </span>
                     </button>

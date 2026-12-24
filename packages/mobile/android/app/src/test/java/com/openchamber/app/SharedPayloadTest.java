@@ -20,6 +20,29 @@ public class SharedPayloadTest {
     }
 
     @Test
+    public void replacingAnUnacceptedShareDiscardsOnlyItsOwnVideo() throws Exception {
+        java.io.File first = java.io.File.createTempFile("first", ".mov");
+        java.io.File second = java.io.File.createTempFile("second", ".mov");
+        try {
+            for (java.io.File file : new java.io.File[]{ first, second }) {
+                SharedPayloadStore.FilePayload video = new SharedPayloadStore.FilePayload("clip.mov", "video/quicktime", null, file);
+                SharedPayloadStore.put(new SharedPayloadStore.SharedPayload(
+                    file.getName(), null, java.util.Collections.singletonList(video), null));
+                assertSame(file, SharedPayloadStore.pendingVideo(file.getName()));
+                assertNull(SharedPayloadStore.pendingVideo("../" + file.getName()));
+            }
+            assertFalse(first.exists());
+            SharedPayloadStore.accept(first.getName());
+            assertTrue(second.exists());
+            SharedPayloadStore.accept(second.getName());
+            assertFalse(second.exists());
+        } finally {
+            first.delete();
+            second.delete();
+        }
+    }
+
+    @Test
     public void acceptsFileWithinEveryLimit() {
         assertNull(SharedPayloadStore.rejectionReason(0, 1024, 0, true, true));
     }

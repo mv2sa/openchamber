@@ -1,0 +1,126 @@
+import React from 'react';
+import { Icon } from '@/components/icon/Icon';
+import { Button } from '@/components/ui/button';
+import { StatusImage } from '@/components/ui/status-image';
+import { useI18n } from '@/lib/i18n';
+import { captureFrame, FRAME_LIMIT, frameTarget, frameTime, pinFrame, type Frame, type FrameSelection } from '@/lib/video/keyframes';
+import { useVideoFramePicker } from '@/hooks/useVideoFramePicker';
+import { useInputStore } from '@/sync/input-store';
+import type { VideoFilmstrip } from './types';
+
+type Clip = { id: string; file: File };
+
+export function FrameTile({ frame, open, remove }: {
+    frame: Frame;
+    open: (trigger: HTMLElement) => void;
+    remove?: () => void;
+}) {
+    const { t } = useI18n();
+    const time = frameTime(frame.ms);
+    return (
+        <div className="relative h-16 w-24 flex-none snap-start" data-video-frame={frame.ms}>
+            <button type="button" onClick={event => open(event.currentTarget)}
+                aria-label={frame.pinned ? t('chat.frames.pinned', { time }) : time}
+                className="oc-tile relative size-full cursor-pointer overflow-hidden rounded-lg">
+                <StatusImage src={frame.url} blob={frame.inlineImage} alt="" variant="thumbnail" lazy
+                    className="absolute inset-0 size-full" imgClassName="size-full object-cover" />
+                <span dir="ltr" className="absolute bottom-1 inset-e-1 flex items-center gap-0.5 rounded bg-foreground/90 px-1 typography-micro tabular-nums text-background dark:bg-background/90 dark:text-foreground">
+                    {frame.pinned && <Icon name="pushpin-2" className="size-3" />}{time}
+                </span>
+            </button>
+            {remove && <button type="button" aria-label={`${t('chat.chatInput.contextPreview.remove')} ${time}`}
+                className="absolute top-0 inset-e-0 grid size-9 place-items-end pb-4 ps-4" onClick={remove}>
+                <span className="grid size-5 place-items-center rounded-full bg-background text-foreground shadow-sm">
+                    <Icon name="close" className="size-4" />
+                </span>
+            </button>}
+        </div>
+    );
+}
+
+type Player = React.RefObject<HTMLVideoElement | null>;
+
+function seek(player: Player, seconds: number) {
+    const video = player.current;
+    if (!video || !Number.isFinite(video.duration)) return;
+    video.pause();
+    video.currentTime = Math.max(0, Math.min(video.duration - 0.001, seconds));
+}
+
+function Scrubber({ frames, player, remove }: { frames: Frame[]; player: Player; remove?: (frame: Frame) => void }) {
+    if (!frames.length) return null;
+    return <div dir="ltr" className="flex max-w-full shrink-0 justify-center-safe gap-1.5 overflow-x-auto p-1">
+        {frames.map(frame => <FrameTile key={frame.ms} frame={frame} open={() => seek(player, frame.ms / 1000)}
+            remove={remove && (() => remove(frame))} />)}
+    </div>;
+}
+
+function Picker({ player, clip, initial, close }: { player: Player; clip: Clip; initial?: FrameSelection; close: () => void }) {
+    const { t } = useI18n();
+    const { time, duration, ready, fps, pending, failed, setFailed, choose, selection, setSelection } = useVideoFramePicker(player, clip, initial);
+    const frames = selection?.frames ?? [];
+    const pins = frames.filter(frame => frame.pinned);
+    const mode = pending ?? selection?.count ?? 'pins';
+    const count = pending === null ? frames.length : frameTarget(mode, duration, pins.length);
+
+    const step = (seconds: number) => seek(player, (player.current?.currentTime ?? 0) + seconds);
+    const pin = () => {
+        const video = player.current;
+        if (!video || video.seeking) return;
+        video.pause();
+        try {
+            const frame = captureFrame(video, Math.round(video.currentTime * 1000), true);
+            const next = pinFrame(frames, frame, mode === 'pins' ? FRAME_LIMIT : count);
+            setFailed(false);
+            setSelection({ count: mode, frames: next });
+        } catch { setFailed(true); }
+    };
+
+    const remove = (frame: Frame) => {
+        choose(null);
+        const remaining = frames.filter(item => item !== frame);
+        setSelection({ count: remaining.some(item => !item.pinned) ? remaining.length : 'pins', frames: remaining });
+    };
+    const finish = (value?: FrameSelection) => {
+        if (value !== initial) useInputStore.getState().setVideoFrames(clip, value ?? { count: 'pins', frames: [] });
+        close();
+    };
+    return <div className="flex min-w-0 shrink-0 flex-col gap-1 p-2">
+        <Scrubber player={player} frames={frames} remove={remove} />
+        <div className="flex flex-wrap items-center justify-center gap-1">
+            <output dir="ltr" className="typography-meta tabular-nums">{frameTime(time)}</output>
+            <div dir="ltr" className="flex items-center">
+                <Button size="sm" variant="ghost" disabled={!duration} onClick={() => step(-0.5)}>−0.5s</Button>
+                <Button size="sm" variant="ghost" disabled={!duration || !fps} onClick={() => fps && step(-1 / fps)}>−1 {t('chat.frames.frame')}</Button>
+                <Button size="sm" variant="ghost" disabled={!duration || !fps} onClick={() => fps && step(1 / fps)}>+1 {t('chat.frames.frame')}</Button>
+                <Button size="sm" variant="ghost" disabled={!duration} onClick={() => step(0.5)}>+0.5s</Button>
+            </div>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-1">
+            <Button size="sm" variant="outline" onClick={pin} disabled={!ready || pending !== null || pins.length >= FRAME_LIMIT}>
+                <Icon name="pushpin-2" />{t('chat.frames.pin')}
+            </Button>
+            <Button size="sm" variant="chip" disabled={!duration} aria-pressed={mode === 'auto'} onClick={() => choose('auto')}>{t('chat.frames.auto')}</Button>
+            <div dir="ltr" className="flex items-center gap-1" role="group" aria-label={t('chat.frames.extract')}>
+                <Button size="icon" variant="ghost" disabled={count <= Math.max(1, pins.length)} onClick={() => choose(count - 1)}>−</Button>
+                <output className="typography-ui-label tabular-nums" aria-busy={pending !== null}>{count}</output>
+                <Button size="icon" variant="ghost" disabled={!duration || count >= FRAME_LIMIT} onClick={() => choose(count + 1)}>+</Button>
+            </div>
+            <Button size="sm" variant="chip" disabled={!pins.length} aria-pressed={mode === 'pins' && pins.length > 0} onClick={() => choose('pins')}>{t('chat.frames.only')}</Button>
+            <div className="flex items-center gap-1">
+                {pending !== null
+                    ? <Button size="sm" variant="ghost" onClick={() => choose(null)}>{t('dialog.common.actions.cancel')}</Button>
+                    : <Button size="sm" variant="ghost" disabled={!frames.length && !initial} onClick={() => finish()}>{t('chat.frames.skip')}</Button>}
+                <Button size="sm" disabled={pending !== null} onClick={() => finish(selection)}>{t('chat.frames.done')}</Button>
+            </div>
+        </div>
+        {failed && <p role="alert" className="text-center typography-meta text-destructive">{t('chat.frames.failed')}</p>}
+    </div>;
+}
+
+export function FrameFooter({ player, strip, close }: { player: Player; strip: VideoFilmstrip; close: () => void }) {
+    const file = useInputStore(state => 'id' in strip
+        ? state.attachedFiles.find(item => item.id === strip.id && item.file === strip.file) : undefined);
+    if ('frames' in strip) return <Scrubber player={player} frames={strip.frames} />;
+    return file ? <Picker key={file.id} player={player} clip={strip} initial={file.videoFrames} close={close} /> : null;
+}

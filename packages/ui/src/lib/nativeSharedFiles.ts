@@ -5,12 +5,18 @@ import { z } from 'zod';
 
 import { formatMessage, useI18nStore, type I18nKey } from '@/lib/i18n';
 import { getClientPlatform } from '@/lib/platform';
+import { stagedVideoSchema, type StagedVideo } from './video/nativeTranscode';
 
-const sharedFileSchema = z.object({
+const inlineFileSchema = z.object({
   name: z.string().min(1),
   mimeType: z.string().min(1),
   data: z.string().min(1),
 });
+const sharedFileSchema = z.union([inlineFileSchema, stagedVideoSchema.extend({
+  name: z.string().min(1),
+  mimeType: z.string().startsWith('video/'),
+})]);
+export type SharedFile = File | StagedVideo;
 
 const rejectedFileSchema = z.object({
   name: z.string().min(1),
@@ -53,7 +59,7 @@ export const reportSkippedSharedFiles = (rejected: RejectedSharedFile[]): void =
 
 type SharedFilesPayload = {
   id: string | null;
-  files: File[];
+  files: SharedFile[];
   text: string | null;
   rejected: RejectedSharedFile[];
 };
@@ -73,11 +79,13 @@ export const parseSharedFiles = (raw: BridgeValue): SharedFilesPayload | null =>
   const parsed = takePendingResultSchema.safeParse(raw);
   if (!parsed.success) return null;
 
-  const files: File[] = [];
+  const files: SharedFile[] = [];
   const rejected: RejectedSharedFile[] = [...(parsed.data.rejected ?? [])];
   for (const entry of parsed.data.files ?? []) {
     try {
-      files.push(new File([base64ToBytes(entry.data)], entry.name, { type: entry.mimeType }));
+      files.push('path' in entry
+        ? { name: entry.name, type: entry.mimeType, size: entry.size, path: entry.path }
+        : new File([base64ToBytes(entry.data)], entry.name, { type: entry.mimeType }));
     } catch {
       rejected.push({ name: entry.name, reason: 'unreadable' });
     }

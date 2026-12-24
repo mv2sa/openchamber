@@ -215,7 +215,11 @@ class BridgeViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(RuntimeWebSocketPlugin())
         bridge?.registerPluginInstance(MobileDevTunnelPlugin())
         bridge?.registerPluginInstance(KeepAwakePlugin())
-        bridge?.registerPluginInstance(SharedFilesPlugin())
+        let shares = SharedFilesPlugin()
+        bridge?.registerPluginInstance(shares)
+        let video = VideoTranscodePlugin()
+        video.shares = shares
+        bridge?.registerPluginInstance(video)
         bridge?.registerPluginInstance(PushBannersPlugin())
         bridge?.registerPluginInstance(PushSealDevicesPlugin())
         bridge?.registerPluginInstance(AccountKeyPlugin())

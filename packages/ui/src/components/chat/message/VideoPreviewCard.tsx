@@ -14,12 +14,14 @@ import { getClientPlatform } from '@/lib/platform';
 import { readVideoFile, useVideoSource, videoDuration } from '@/lib/video/poster';
 import { MAX_SAVED_ATTACHMENT_BYTES } from '@/sync/input-store';
 import { saveFile } from './parts/saveFile';
-import type { PopupVideoSource } from './types';
+import type { PopupVideoSource, VideoFilmstrip } from './types';
+import { FrameFooter } from './VideoFrames';
 
 export type VideoPreviewProps = ToolPreviewLifecycle & {
     open: boolean;
     title: string;
     video: PopupVideoSource;
+    filmstrip?: VideoFilmstrip;
     size?: number;
     onOpenChange: (open: boolean) => void;
     footer?: (player: React.RefObject<HTMLVideoElement | null>) => React.ReactNode;
@@ -82,6 +84,11 @@ function VideoPlayer({ video, title, player, setDuration, close }: Pick<VideoPre
         player.current = element;
         return () => {
             element?.pause();
+            if (element) queueMicrotask(() => {
+                if (element.isConnected) return;
+                element.removeAttribute('src');
+                element.load();
+            });
             player.current = null;
         };
     }, [player]);
@@ -116,7 +123,7 @@ function VideoPlayer({ video, title, player, setDuration, close }: Pick<VideoPre
     );
 }
 
-export function VideoPreviewDialog({ open, video, title, onOpenChange, onOpenChangeComplete, returnFocus, footer, phone, header }: VideoPreviewProps & {
+export function VideoPreviewDialog({ open, video, title, onOpenChange, onOpenChangeComplete, returnFocus, footer, filmstrip, phone, header }: VideoPreviewProps & {
     phone: boolean;
     header: (name: string, actions: Actions, duration: string) => React.ReactNode;
 }) {
@@ -135,12 +142,14 @@ export function VideoPreviewDialog({ open, video, title, onOpenChange, onOpenCha
                 backdropProps={{ className: 'z-[70]' }} finalFocus={() => returnFocus ?? true}
                 className={phone
                     ? 'oc-side-safe-area h-full max-w-none gap-0 overflow-clip rounded-none px-0 pt-[var(--oc-safe-area-top)] pb-[var(--oc-safe-area-bottom)]'
-                    : 'max-w-4xl gap-2 overflow-clip rounded-xl p-3'}>
+                    : filmstrip ? 'h-full max-w-4xl gap-2 overflow-clip rounded-xl p-3' : 'max-w-4xl gap-2 overflow-clip rounded-xl p-3'}>
                 {header(name, { ...actions, close }, duration)}
-                <div className={phone ? 'flex min-h-0 flex-1 items-center' : 'flex min-h-0 items-center overflow-hidden rounded-lg'}>
+                <div className={phone ? 'flex min-h-0 flex-1 items-center' : filmstrip
+                    ? 'flex min-h-0 flex-1 items-center overflow-hidden rounded-lg [&>video]:h-full'
+                    : 'flex min-h-0 items-center overflow-hidden rounded-lg'}>
                     {open && <VideoPlayer video={video} title={name} player={player} setDuration={setDuration} close={close} />}
                 </div>
-                {open && footer?.(player)}
+                {open && (filmstrip ? <FrameFooter player={player} strip={filmstrip} close={close} /> : footer?.(player))}
             </DialogContent>
         </Dialog>
     );

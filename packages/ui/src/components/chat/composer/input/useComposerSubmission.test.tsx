@@ -4,6 +4,9 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { Action } from 'sonner';
 
 import { OpenCode } from '@opencode/client';
+import { Capacitor } from '@capacitor/core';
+import * as nativeVideo from '@/lib/video/nativeTranscode';
+import * as metadata from '@/lib/video/metadata';
 import { installHookTestDom } from '@/components/session/sidebar/test-utils/testDom';
 import { useConnectionRecoveryStore } from '@/components/connection/connectionRecovery';
 import { I18nProvider } from '@/lib/i18n';
@@ -15,12 +18,15 @@ import { getRuntimeKey } from '@/lib/runtime-switch';
 import type { QueuedMessage } from '@/stores/messageQueueStore';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
-import { useInputStore } from '@/sync/input-store';
+import { useDraftAttachedFiles, useInputStore } from '@/sync/input-store';
+import { attachmentsCitedIn } from '@/lib/attachmentIdentity';
+import type { DownscaleReply } from '@/lib/video/downscale';
 import { toast } from '@/components/ui';
 import type { SpaceTarget } from '@/lib/spaces/space-model-offer';
 import type { SpaceEntry } from '@/lib/spaces/spaces-api';
 import { useSpacesStore } from '@/lib/spaces/spaces-store';
-import { useSessionUIStore } from '@/sync/session-ui-store';
+import { useSessionUIStore, type NewSessionDraftState } from '@/sync/session-ui-store';
+import { NEW_CHAT_DRAFT_DIRECTORY } from './composerDraftIdentity';
 import { ChildStoreManager } from '@/sync/child-store';
 import { setActionRefs } from '@/sync/session-actions';
 import { setSyncRefs } from '@/sync/sync-refs';
@@ -28,8 +34,13 @@ import type { ComposerReference } from '../composerReferences';
 import { sharedPageChipFor } from '../../sharePages/received/addReceivedPageToChat';
 import { createComposerText } from '../state/composerText';
 import { useParallelComposer } from '../parallel/useParallelComposer';
+import { useMultiRunStore } from '@/stores/useMultiRunStore';
+import { narrationFixture } from './videoNarration.test-utils';
 import { beginPreparation, type ComposerSendHandlers } from './composerSendHandlers';
-import { offerComposerVideo, useComposerVideoOffer, videoDraftKey } from './useComposerFileIntake';
+import { offerComposerVideo, useComposerFileIntake } from './useComposerFileIntake';
+import { useComposerVideoOffer } from '@/hooks/useComposerVideoOffer';
+import { useComposerAttachmentWork } from './useComposerAttachmentWork';
+import { useAttachmentUploads } from './saveAttachmentsHeldForSend';
 import { useComposerSubmission } from './useComposerSubmission';
 
 const DIR = '/repo';
@@ -40,6 +51,8 @@ const SUBAGENT_ID = 'ses_subagent';
 const SPACE_ID = 'a1b2c3d4e5f6';
 let liveText = createComposerText('');
 const composerRef = { current: null };
+let intake: ReturnType<typeof useComposerFileIntake>;
+let clip: ReturnType<typeof useComposerVideoOffer>;
 
 const makeSession = (id: string, extra?: Partial<Session>): Session => ({
     id,
@@ -82,6 +95,7 @@ let dom: ReturnType<typeof installHookTestDom>;
 let root: Root;
 let childStores: ChildStoreManager;
 let replySpy: ReturnType<typeof spyOn>;
+let replyGate: Promise<boolean> | undefined;
 const sentCalls: SentCall[] = [];
 const takenRows = new Set<string>();
 const queuedDrafts: Array<string | null | undefined> = [];
@@ -102,9 +116,11 @@ type ProbeProps = {
     queuedMessages?: QueuedMessage[];
     waitForPendingAttachments?: () => Promise<boolean>;
     sessionId?: string;
+    draft?: NewSessionDraftState;
     directory?: string;
     filesToSend?: string[];
-    uploadTarget?: 'btw' | 'parallel';
+    uploadTarget?: 'btw' | 'parallel' | 'send' | 'video';
+    inputMode?: 'normal' | 'shell';
     spaceTarget?: SpaceTarget | null;
 };
 
@@ -115,12 +131,15 @@ function Probe({
     sessionPhase,
     queuedMessages = [],
     waitForPendingAttachments,
-    sessionId = PARENT_ID,
+    sessionId: existingSession = PARENT_ID,
+    draft,
     directory = DIR,
     filesToSend = [],
     uploadTarget,
+    inputMode = 'normal',
     spaceTarget = null,
 }: ProbeProps) {
+    const sessionId = draft ? null : existingSession;
     const composerText = React.useMemo(() => createComposerText(text), [text]);
     liveText = composerText;
     const parallel = useParallelComposer({
@@ -141,7 +160,23 @@ function Probe({
         [directory, runtimeKey, sessionId],
     );
 
-    useComposerVideoOffer(composerRef, videoDraftKey(identity, null));
+    const attachedFiles = useDraftAttachedFiles(identity);
+    const attachmentWork = useComposerAttachmentWork();
+    const newSessionDraft = draft ?? {
+        draftId: 0, open: false, directoryOverride: null, parentID: null, target: 'project' as const,
+    };
+    intake = useComposerFileIntake({
+        editorState: { composerRef }, draftText: { composerText }, i18n: { t: (key) => key },
+        attachmentWork, editorActions: { insertTextAtSelection: (value) => composerText.set(composerText.get() + value) },
+        selection: { currentModelMetadata: undefined, btwModelMetadata: undefined },
+        sessionScope: {
+            addAttachedFile: useInputStore.getState().addAttachedFile, chatDraftIdentity: identity, attachedFiles,
+            isBtwActive: false, newSessionDraft, newSessionDraftOpen: Boolean(draft),
+        },
+        largePasteState: { largeTextPasteOfferIdRef: React.useRef(0), setLargeTextPasteOffer: () => {} },
+        mobileShell: { mobileShell: { expanded: true, expand: () => {} } },
+    });
+    clip = useComposerVideoOffer(composerRef, getChatDraftIdentityKey(identity), draft ?? null);
     submission = useComposerSubmission({
         i18n: { t: (key) => key },
         attachmentWork: { waitForPendingAttachments: waitForPendingAttachments ?? (async () => false) },
@@ -171,7 +206,7 @@ function Probe({
         inlineContext: {
             isMobileCommentOpen: () => false,
             hasDrafts: false,
-            attachmentsToSend: () => uploadTarget ? useInputStore.getState().attachedFiles : filesToSend.map((filename) => ({
+            attachmentsToSend: (message) => uploadTarget === 'video' ? attachmentsCitedIn(message, attachedFiles) : uploadTarget ? useInputStore.getState().attachedFiles : filesToSend.map((filename) => ({
                 id: filename,
                 filename,
                 dataUrl: 'data:image/png;base64,aW1hZ2U=',
@@ -202,20 +237,14 @@ function Probe({
                 collapsed: true,
                 parentPromoted: false,
             },
-            newSessionDraftOpen: false,
-            newSessionDraft: {
-                draftId: 0,
-                open: false,
-                directoryOverride: null,
-                parentID: null,
-                target: 'project',
-            },
+            newSessionDraftOpen: Boolean(draft),
+            newSessionDraft,
             btwDirectory: null,
             currentSessionDirectoryForSync: DIR,
             currentDirectory: DIR,
             snippetDirectory: directory,
-            attachedFiles: [],
-            inputMode: 'normal',
+            attachedFiles: uploadTarget === 'video' ? attachedFiles : [],
+            inputMode,
             btwSessionId: null,
             activeRuntimeKey: runtimeKey,
             chatDraftIdentity: identity,
@@ -233,7 +262,7 @@ function Probe({
         parallelRun: { parallel },
         sessionLifecycle: { sessionPhase, autoReviewRunning: false },
         queueState: {
-            messageQueueTarget: target,
+            messageQueueTarget: target.sessionId ? { ...target, sessionId: target.sessionId } : null,
             takeForSend: async (_target, messageId) => {
                 const taken = queuedMessages.filter((message) => !takenRows.has(message.id) && (!messageId || message.id === messageId));
                 for (const message of taken) takenRows.add(message.id);
@@ -252,7 +281,7 @@ function Probe({
         },
         language: {
             readSessionMentionsBeforeSend: async () => true,
-            guestCommands: [],
+            guestCommands: [{ guestId: 'offline', guestName: 'Offline', nodeId: 'missing', command: { name: 'task' } }],
             availableSkills: [],
             linkedReferences: references,
             setOpenSharedPageKey: reveal ?? (() => {}),
@@ -311,6 +340,7 @@ beforeEach(() => {
     queuedDrafts.length = 0;
     restoredQueuedCalls.length = 0;
     replyCalls.length = 0;
+    replyGate = undefined;
 
     useConfigStore.setState({ isConnected: true, hasEverConnected: true });
     useAuthSessionStore.setState({ state: 'ok' });
@@ -320,13 +350,14 @@ beforeEach(() => {
     setActionRefs(childStores, () => DIR);
     setSyncRefs(OpenCode.make({ baseUrl: 'https://sync.test' }), childStores, DIR);
 
-    sendHandlers.handleQueueMessageRef.current = async (draftKey) => {
+    sendHandlers.handleQueueMessageRef.current = async (draftKey, clip) => {
+        if (clip && !clip.isCurrent()) return;
         if (!sendHandlers.preparationsRef.current.has(draftKey ?? null)) queuedDrafts.push(draftKey);
     };
 
     replySpy = spyOn(opencodeClient, 'replyToPermission').mockImplementation(async (sessionID, requestID, reply) => {
         replyCalls.push({ sessionID, requestID, reply });
-        return true;
+        return replyGate ?? true;
     });
 });
 
@@ -344,7 +375,7 @@ test('canceling an earlier upload leaves Send blocked until the new video choice
     let offer: ReturnType<typeof offerComposerVideo>;
     act(() => {
         offer = offerComposerVideo(composerRef, {
-            draftKey: videoDraftKey(identity, null), file: new File(['video'], 'clip.mp4', { type: 'video/mp4' }),
+            draftKey: getChatDraftIdentityKey(identity), newDraftId: null, file: new File(['video'], 'clip.mp4', { type: 'video/mp4' }),
             target: { bytes: 20 * 1024 * 1024, resolution: 720 }, t: (key) => key, attach: async () => {},
         });
     });
@@ -370,7 +401,7 @@ for (const { name, text, presetText, afterWait, kept } of [
         let offer: ReturnType<typeof offerComposerVideo>;
         act(() => {
             offer = offerComposerVideo(composerRef, {
-                draftKey: videoDraftKey(identity, null), file: new File(['video'], 'clip.mp4', { type: 'video/mp4' }),
+                draftKey: getChatDraftIdentityKey(identity), newDraftId: null, file: new File(['video'], 'clip.mp4', { type: 'video/mp4' }),
                 target: { bytes: 20 * 1024 * 1024, resolution: 720 }, t: (key) => key, attach: async () => {},
             });
         });
@@ -385,6 +416,348 @@ for (const { name, text, presetText, afterWait, kept } of [
         }
     });
 }
+
+test('editing while uploading an untranscribed video stops the next write and keeps the new caption', async () => {
+    const key = getChatDraftIdentityKey({ runtimeKey: getRuntimeKey(), directory: DIR, sessionId: PARENT_ID });
+    const f = narrationFixture(key, ['first.mp4', 'second.mp4']);
+    try {
+        renderProbe({ text: 'Watch [first.mp4] [second.mp4]', sessionPhase: 'idle', uploadTarget: 'send' });
+        f.write.mockImplementationOnce(async (_, [file]) => {
+            liveText.set('new caption');
+            return [{ filename: file.filename, path: `/repo/${file.filename}` }];
+        });
+        await act(async () => { await submission.handleSubmit(); });
+        expect(f.start).not.toHaveBeenCalled();
+        expect(f.write).toHaveBeenCalledTimes(1);
+        expect(sentCalls).toEqual([]);
+        expect(liveText.get()).toBe('new caption');
+        expect(useInputStore.getState().attachedFiles).toEqual(f.clips);
+    } finally { act(() => f.restore()); }
+});
+
+test('editing a caption during narration cancels ordinary Send and preserves the new draft', async () => {
+    const f = narrationFixture(getChatDraftIdentityKey({ runtimeKey: getRuntimeKey(), directory: DIR, sessionId: PARENT_ID }));
+    try {
+        f.select();
+        renderProbe({ text: 'Watch [clip.mp4]', sessionPhase: 'idle', uploadTarget: 'send' });
+        f.finish.mockImplementationOnce(async () => { liveText.set('new caption'); return { text: 'late' }; });
+        await act(async () => { await submission.handleSubmit(); });
+        expect(f.cancel).toHaveBeenCalledTimes(1);
+        expect(f.write).not.toHaveBeenCalled();
+        expect(sentCalls).toEqual([]);
+        expect(liveText.get()).toBe('new caption');
+    } finally { f.restore(); }
+});
+
+describe('Send during video compression', () => {
+    const props = { text: 'review', sessionPhase: 'idle', uploadTarget: 'video' } as const;
+    let reply: (data: DownscaleReply) => void;
+    class Encoder {
+        onmessage?: (message: { data: DownscaleReply }) => void;
+        postMessage() { reply = (data) => this.onmessage?.({ data }); }
+        terminate() {}
+    }
+    class DataUrlReader {
+        result = '';
+        onload?: () => void;
+        async readAsDataURL(file: File) {
+            this.result = `data:${file.type};base64,${Buffer.from(await file.arrayBuffer()).toString('base64')}`;
+            this.onload?.();
+        }
+    }
+    const globals = { Worker: Encoder, VideoEncoder: class {}, VideoDecoder: class {}, FileReader: DataUrlReader, location: new URL('https://localhost/') };
+    const originals = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+    let input: ReturnType<typeof useInputStore.getState>;
+    const writes: Array<string | null | undefined> = [];
+    let rejectUpload = false;
+    let uploadGate: Promise<void> | undefined;
+    const spies: Array<{ mockRestore: () => void }> = [];
+    const mp4 = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 2, 0, 105, 115, 111, 109, 105, 115, 111, 50]);
+    const video = (mb: number) => {
+        const file = new File([mp4], 'clip.mp4', { type: 'video/mp4' });
+        Object.defineProperty(file, 'size', { value: mb * 1024 * 1024 });
+        return file;
+    };
+    beforeEach(() => {
+        for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+        input = useInputStore.getState();
+        rejectUpload = false;
+        uploadGate = undefined;
+        writes.length = 0;
+        spies.push(spyOn(metadata, 'probeVideoMetadata').mockImplementation(async file => ({ sizeBytes: file.size })));
+        spies.push(spyOn(toast, 'error').mockReturnValue('error'), spyOn(opencodeClient, 'writeOpenCodeTempFiles').mockImplementation(async (directory, files) => {
+            writes.push(directory);
+            await uploadGate;
+            if (rejectUpload) throw new Error('offline');
+            return files.map(({ filename }) => ({ filename, path: `/saved/${filename}` }));
+        }));
+    });
+    const show = (draft?: NewSessionDraftState) => {
+        const directory = draft ? draft.directoryOverride ?? NEW_CHAT_DRAFT_DIRECTORY : DIR;
+        act(() => input.selectAttachmentDraft({ runtimeKey: getRuntimeKey(), directory, sessionId: draft ? null : PARENT_ID }));
+        renderProbe({ ...props, draft, directory });
+    };
+    const compress = async (draft?: NewSessionDraftState) => {
+        show(draft);
+        await act(async () => { await intake.attachFilesWithCitation([video(167)]); });
+        act(() => clip!.compress());
+    };
+    const send = () => act(async () => { await submission.handleSubmit(); });
+    const complete = () => act(async () => reply({ file: video(85) }));
+    afterEach(() => {
+        for (const spy of spies.splice(0)) spy.mockRestore();
+        for (const [key, descriptor] of originals) {
+            if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+            else Reflect.deleteProperty(globalThis, key);
+        }
+        act(() => useInputStore.setState(input, true));
+    });
+    for (const cancel of [false, true]) test(`staged native clip settles once on ${cancel ? 'cancel' : 'pending Send'}`, async () => {
+        const target = { runtimeKey: getRuntimeKey(), directory: DIR, sessionId: PARENT_ID };
+        const source = { name: 'phone.MOV', type: 'video/quicktime', size: 167 * 1024 ** 2, path: '/cache/oc-video/54fc01de-969c-4331-a1e5-efbc6860cc24.mov' };
+        const path = '/cache/oc-video/252a6c2f-20e7-4b42-b913-2737cf416137.mp4';
+        const ready = deferred<void>();
+        const starts: Array<string | undefined> = [];
+        let released = 0, removed = 0, settled = 0, reads = 0;
+        const encoder = nativeVideo.transcodeWithPlugin({
+            begin: async (request) => { starts.push(request.source); },
+            append: async () => { throw new Error('Unexpected copy'); },
+            compress: async () => { await ready.promise; return { path, size: mp4.length }; },
+            release: async () => { released++; },
+            addListener: async () => ({ remove: async () => { removed++; } }),
+        });
+        spies.push(spyOn(nativeVideo, 'nativeEncoder').mockReturnValue(encoder),
+            spyOn(Capacitor, 'convertFileSrc').mockImplementation(value => `${window.location.origin}/_capacitor_file_${value}`),
+            spyOn(globalThis, 'fetch').mockImplementation(async url => {
+                expect(String(url)).toBe(`${window.location.origin}/_capacitor_file_${path}`);
+                reads++;
+                return new Response(mp4);
+            }));
+        show();
+        let share = Promise.resolve();
+        await act(async () => {
+            share = intake.attachSharedFiles([source], { target, leadingText: '', writeAway: () => { throw new Error('Wrong draft'); } })
+                .then(rejected => { expect(rejected).toEqual([]); settled++; });
+        });
+        await act(async () => clip!.compress());
+        await send();
+        await send();
+        expect(clip?.stage).toBe('pending');
+        expect(starts).toEqual([source.path.split('/').pop()]);
+        expect(settled).toBe(0);
+        if (cancel) act(() => clip!.cancel());
+        await act(async () => ready.resolve());
+        await share;
+        expect([released, removed, settled, reads]).toEqual([1, 1, 1, cancel ? 0 : 1]);
+        expect(writes).toEqual(cancel ? [] : [DIR]);
+        expect(sentCalls.map(call => call.files)).toEqual(cancel ? [] : [['phone-compressed.mp4']]);
+        expect(useAttachmentUploads.getState().size).toBe(0);
+        expect(clip).toBeFalsy();
+    });
+    test('two explicit sends before completion upload the compressed file and send once', async () => {
+        await compress();
+        await send();
+        await send();
+        expect(clip?.stage).toBe('pending');
+        expect(writes).toEqual([]);
+        expect(sentCalls).toEqual([]);
+        const upload = deferred<void>();
+        uploadGate = upload.promise;
+        await complete();
+        await send();
+        expect(sentCalls).toEqual([]);
+        await act(async () => upload.resolve());
+        expect(writes).toEqual([DIR]);
+        expect(sentCalls).toHaveLength(1);
+        expect(sentCalls[0].files).toEqual(['clip.mp4']);
+    });
+    test('Compress alone and an external preset leave the clip on the device', async () => {
+        await compress();
+        await act(async () => { await submission.handleSubmit({ presetText: 'starter' }); });
+        await complete();
+        expect(writes).toEqual([]);
+        expect(sentCalls).toEqual([]);
+        expect(useInputStore.getState().attachedFiles[0]).toMatchObject({ dataUrl: '', saveOnSend: true });
+        expect(liveText.get()).toContain('[clip.mp4]');
+    });
+    test('removing the clip as it lands drops Send before any upload', async () => {
+        await compress();
+        await send();
+        const unsubscribe = useInputStore.subscribe((state) => {
+            const file = state.attachedFiles[0];
+            if (file) state.removeAttachedFile(file.id);
+        });
+        try {
+            await complete();
+            expect(writes).toEqual([]);
+            expect(sentCalls).toEqual([]);
+            expect(liveText.get()).toContain('review');
+        } finally {
+            unsubscribe();
+        }
+    });
+    test('Cancel during upload preserves the draft and never sends the message', async () => {
+        await compress();
+        await send();
+        const upload = deferred<void>();
+        uploadGate = upload.promise;
+        await complete();
+        const current = useAttachmentUploads.getState().get(useInputStore.getState().attachmentDraftKey);
+        expect(current).toBeDefined();
+        current!.cancel();
+        await act(async () => upload.resolve());
+        expect(writes).toEqual([DIR]);
+        expect(sentCalls).toEqual([]);
+        expect(liveText.get()).toContain('[clip.mp4]');
+        expect(useInputStore.getState().attachedFiles[0].saveOnSend).toBe(true);
+    });
+    for (const stop of ['cancel', 'pagehide', 'unmount', 'other session', 'decode error', 'oversize', 'edit'] as const) {
+        test(`${stop} drops pending Send without a write`, async () => {
+            await compress();
+            await send();
+            if (stop === 'cancel') act(() => clip!.cancel());
+            if (stop === 'pagehide') act(() => { window.dispatchEvent(new Event('pagehide')); });
+            if (stop === 'unmount') act(() => root.render(null));
+            if (stop === 'other session') renderProbe({ ...props, text: 'other draft', sessionId: OTHER_ID });
+            if (stop === 'decode error') await act(async () => reply({ error: 'decode' }));
+            if (stop === 'oversize') await act(async () => reply({ file: video(101) }));
+            if (stop === 'edit') {
+                act(() => liveText.set('still editing'));
+                expect(clip?.canSend).toBe(true);
+            }
+            await complete();
+            expect(writes).toEqual([]);
+            expect(sentCalls).toEqual([]);
+            if (stop === 'edit') expect(liveText.get()).toContain('still editing');
+            else expect(liveText.get()).toBe(stop === 'other session' ? 'other draft' : 'review');
+        });
+    }
+    const chat: NewSessionDraftState = { draftId: 24, open: true, target: 'chat', parentID: null, directoryOverride: null };
+    const project: NewSessionDraftState = { ...chat, target: 'project', selectedProjectId: 'chosen', directoryOverride: '/chosen' };
+    for (const timing of ['before', 'after']) {
+        test(`the same new draft can select its first project ${timing} compression finishes`, async () => {
+            await compress(chat);
+            await send();
+            if (timing === 'before') show(project);
+            await complete();
+            if (timing === 'after') {
+                expect(clip?.stage).toBe('project');
+                expect(writes).toEqual([]);
+                expect(sentCalls).toEqual([]);
+                show(project);
+                await act(async () => {});
+            }
+            expect(writes).toEqual(['/chosen']);
+            expect(sentCalls).toHaveLength(1);
+        });
+    }
+    test('cancel while waiting for a project prevents later upload', async () => {
+        await compress(chat);
+        await send();
+        await complete();
+        act(() => clip!.cancel());
+        show(project);
+        await act(async () => {});
+        expect(writes).toEqual([]);
+        expect(sentCalls).toEqual([]);
+    });
+    test('editing while waiting keeps the local clip and a fresh Send cannot use the previous directory', async () => {
+        await compress(chat);
+        await send();
+        await complete();
+        await act(async () => liveText.set('different caption'));
+        expect(liveText.get()).toContain('[clip.mp4]');
+        await send();
+        expect(writes).toEqual([]);
+        expect(sentCalls).toEqual([]);
+        expect(useInputStore.getState().attachedFiles[0].saveOnSend).toBe(true);
+    });
+    for (const phase of ['extraction', 'connection', 'transcription']) {
+        test(`editing deferred Send during ${phase} stops speech and skips the next clip`, async () => {
+            await compress();
+            const key = useInputStore.getState().attachmentDraftKey;
+            const speech = narrationFixture(key, ['first.mp4', 'second.mp4']);
+            try {
+                for (const file of speech.clips) speech.select(file);
+                liveText.set('review [first.mp4] [second.mp4]');
+                const edit = () => liveText.set('edited');
+                if (phase === 'extraction') speech.onDecode(edit);
+                if (phase === 'connection') speech.start.mockImplementationOnce(async () => { edit(); return { ackSeq: -1 }; });
+                if (phase === 'transcription') speech.finish.mockImplementationOnce(async () => { edit(); return { text: 'late' }; });
+                await send();
+                await complete();
+                expect(speech.workers).toHaveLength(1);
+                expect(speech.workers[0].terminated).toBe(true);
+                expect(speech.start).toHaveBeenCalledTimes(phase === 'extraction' ? 0 : 1);
+                expect(speech.audio).toHaveBeenCalledTimes(phase === 'transcription' ? 1 : 0);
+                if (phase !== 'extraction') expect(speech.cancel).toHaveBeenCalledTimes(1);
+                expect(speech.write).not.toHaveBeenCalled();
+                expect(useAttachmentUploads.getState().has(key)).toBe(false);
+                expect(sentCalls).toEqual([]);
+                expect(liveText.get()).toBe('edited');
+            } finally { speech.restore(); }
+        });
+    }
+    test('a changed prompt during the first upload stops the second file before it starts', async () => {
+        await compress();
+        const upload = deferred<void>();
+        uploadGate = upload.promise;
+        const first = new File(['data'], 'log.zip', { type: 'application/zip' });
+        act(() => input.setAttachedFiles([{
+            id: 'log', file: first, filename: first.name, size: first.size, mimeType: first.type,
+            source: 'local', dataUrl: '', saveOnSend: true,
+        }]));
+        liveText.set('review [log.zip]');
+        await send();
+        await complete();
+        expect(writes).toEqual([DIR]);
+        liveText.set('edited');
+        await act(async () => upload.resolve());
+        expect(writes).toEqual([DIR]);
+        expect(sentCalls).toEqual([]);
+        expect(liveText.get()).toBe('edited');
+    });
+    test('editing during permission dismissal cannot queue the replacement prompt', async () => {
+        childStores.ensureChild(DIR, { bootstrap: false }).setState({
+            session: [makeSession(PARENT_ID)],
+            permission: { [PARENT_ID]: [makePermission('perm_parent', PARENT_ID)] },
+        });
+        const dismissal = deferred<boolean>();
+        replyGate = dismissal.promise;
+        await compress();
+        await send();
+        await complete();
+        expect(replySpy).toHaveBeenCalledTimes(1);
+        liveText.set('unfinished replacement');
+        await act(async () => dismissal.resolve(true));
+        expect(sentCalls).toEqual([]);
+        expect(queuedDrafts).toEqual([]);
+        expect(liveText.get()).toBe('unfinished replacement');
+    });
+    test('switching an already selected project cancels Send, even after returning', async () => {
+        await compress(project);
+        await send();
+        show({ ...project, selectedProjectId: 'other', directoryOverride: '/other' });
+        show(project);
+        await complete();
+        expect(writes).toEqual([]);
+        expect(sentCalls).toEqual([]);
+    });
+    test('failed upload keeps the clip and text available for a deliberate retry', async () => {
+        await compress();
+        await send();
+        rejectUpload = true;
+        await complete();
+        expect(writes).toEqual([DIR]);
+        expect(sentCalls).toEqual([]);
+        expect(liveText.get()).toContain('[clip.mp4]');
+        expect(useInputStore.getState().attachedFiles[0].saveOnSend).toBe(true);
+        rejectUpload = false;
+        await send();
+        expect(writes).toEqual([DIR, DIR]);
+        expect(sentCalls).toHaveLength(1);
+    });
+});
 
 test('an open page still waiting for its document keeps the message in the composer and reveals the page', async () => {
     const text = 'check https://share.test/p/rp_1';
@@ -562,6 +935,56 @@ describe('useComposerSubmission overlapping send (#8939)', () => {
             session: [makeSession(PARENT_ID), makeSession(OTHER_ID)],
         });
     });
+
+    for (const [inputMode, message] of [['shell', 'echo'], ['normal', '/timeline'], ['normal', '/task']] as const) {
+        test(`${message} does not submit the checked clip to dictation`, async () => {
+            const f = narrationFixture(getChatDraftIdentityKey({ runtimeKey: getRuntimeKey(), directory: DIR, sessionId: PARENT_ID }));
+            const error = spyOn(toast, 'error').mockReturnValue('unavailable');
+            try {
+                f.select();
+                renderProbe({ inputMode, text: `${message} [clip.mp4]`, sessionPhase: 'idle', uploadTarget: 'send' });
+                await act(async () => { await submission.handleSubmit(); });
+                expect(f.start).not.toHaveBeenCalled();
+                expect(f.write).not.toHaveBeenCalled();
+                expect(f.workers).toHaveLength(0);
+            } finally { error.mockRestore(); f.restore(); }
+        });
+    }
+
+    for (const [uploadTarget, inputMode] of [['send', 'normal'], ['parallel', 'normal'], ['parallel', 'shell']] as const) {
+        test(`${uploadTarget} prepares one transcript only in normal mode (${inputMode})`, async () => {
+            const f = narrationFixture(getChatDraftIdentityKey({ runtimeKey: getRuntimeKey(), directory: DIR, sessionId: PARENT_ID }));
+            const projects = useProjectsStore.getState();
+            const launch = spyOn(useMultiRunStore.getState(), 'createMultiRun').mockResolvedValue(null);
+            const error = spyOn(toast, 'error').mockReturnValue('failed');
+            try {
+                useProjectsStore.setState({ projects: [{ id: 'project', path: DIR }], activeProjectId: 'project' });
+                useConfigStore.setState({ currentProviderId: 'prov', currentModelId: 'mod' });
+                f.select();
+                renderProbe({ text: 'Watch [clip.mp4]', sessionPhase: 'idle', uploadTarget, inputMode });
+                if (uploadTarget === 'parallel') {
+                    act(() => parallelComposer.enter());
+                    act(() => parallelComposer.addModel({ providerID: 'other', modelID: 'second' }));
+                }
+                expect(f.start).not.toHaveBeenCalled();
+                await act(async () => { await submission.handleSubmit(); });
+                expect(f.start).toHaveBeenCalledTimes(inputMode === 'normal' ? 1 : 0);
+                if (uploadTarget === 'parallel') {
+                    const params = launch.mock.calls[0][0];
+                    expect(params.groups?.[0].models).toHaveLength(2);
+                    expect(params.files?.map((file) => file.filename)).toEqual(inputMode === 'normal'
+                        ? ['/repo/clip.mp4', 'clip.mp4.transcript.txt'] : ['/repo/clip.mp4']);
+                } else {
+                    expect(sentCalls[0].files).toEqual(['clip.mp4', 'clip.mp4.transcript.txt']);
+                }
+            } finally {
+                launch.mockRestore();
+                error.mockRestore();
+                f.restore();
+                useProjectsStore.setState(projects, true);
+            }
+        });
+    }
 
     for (const uploadTarget of ['btw', 'parallel'] as const) {
         test(`${uploadTarget} keeps small media for the receiving model even when the parent only accepts text`, async () => {

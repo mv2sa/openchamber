@@ -3,6 +3,7 @@ import { opencodeClient } from "@/lib/opencode/client"
 import { findCatalogModel } from "@/lib/opencode/model"
 import type { ModelMetadata } from "@/types"
 import { probeVideoMetadata, type VideoMetadata } from "@/lib/video/metadata"
+import { frameParts } from "@/lib/video/frameParts"
 import type { AttachedFile } from "@/stores/types/sessionTypes"
 import { useConfigStore } from "@/stores/useConfigStore"
 import { useUIStore } from "@/stores/useUIStore"
@@ -12,7 +13,7 @@ import {
   VIDEO_EXTENSION, type AttachmentInputModality,
 } from "./attachment-files"
 
-type FilePart = { mime: string; url: string; filename: string; size?: number }
+type FilePart = { mime: string; url: string; filename: string; size?: number; videoFrames?: AttachedFile["videoFrames"] }
 
 export { MAX_DIRECT_VIDEO_BYTES }
 
@@ -22,6 +23,7 @@ export const attachmentFilePart = (file: AttachedFile) => ({
   url: file.dataUrl,
   filename: attachmentWireName(file),
   size: file.size,
+  ...(file.videoFrames && { videoFrames: file.videoFrames }),
 })
 
 const videoPackages = new Set([
@@ -71,7 +73,7 @@ const inputModality = (file: FilePart): AttachmentInputModality | undefined => {
     if (IMAGE_EXTENSION.test(file.filename)) return "image"
     if (/\.pdf$/i.test(file.filename)) return "pdf"
     if (AUDIO_EXTENSION.test(file.filename)) return "audio"
-    if (VIDEO_EXTENSION.test(file.filename)) return "video"
+    if (file.videoFrames?.frames.length || VIDEO_EXTENSION.test(file.filename)) return "video"
     if (BINARY_EXTENSION.test(file.filename)) return undefined
   }
   return getAttachmentInputModality(file.mime)
@@ -158,7 +160,7 @@ const partsForModel = async <T extends FilePart>(
   files: T[],
   directory: string | null | undefined,
   isCurrentRuntime: () => boolean,
-): Promise<Array<{ parts: T[]; copy?: SavedCopy }>> => {
+): Promise<Array<{ parts: T[]; copy?: SavedCopy; images?: FilePart[] }>> => {
   const saveAllAttachmentsAsFiles = useUIStore.getState().attachmentSaveMode === "all"
   const model = useConfigStore.getState().getModelMetadata(selection.providerID, selection.modelID)
   const input = model?.modalities?.input
@@ -198,10 +200,23 @@ const partsForModel = async <T extends FilePart>(
     deliveries[index] !== "file" && paths[index] === null ? [attachmentBasename(file.filename)] : []
   ))
   if (failed.length > 0) throw new AttachmentPathSaveError(failed, saveAllAttachmentsAsFiles)
-  return files.map((file, index) => {
+  return files.map((inputFile, index) => {
+    const selection = inputFile.videoFrames
+    const file = selection ? { ...inputFile } : inputFile
+    if (selection) delete file.videoFrames
     if (reused.has(index - 1)) return { parts: [] }
     const saved = paths[index]
-    if (!saved) return { parts: [reused.get(index) ?? file] }
+    const note = reused.get(index) ?? file
+    if (selection?.frames.length && supported?.has("image")) {
+      const text = saved && deliveries[index] === "path"
+        ? savedFileNoteText(attachmentBasename(file.filename), saved.path, UNREADABLE_DETAIL, saved.video)
+        : pathNoteText(note.url)
+      if (text && !canDeliverVideoDirectly(model, file.size)) {
+        const payload = frameParts(text, selection.frames)
+        return { parts: [{ ...note, mime: "text/plain", url: noteDataUrl(payload.text) }], images: payload.images }
+      }
+    }
+    if (!saved) return { parts: [note] }
     const { path, video } = saved
     const name = attachmentBasename(file.filename)
     if (deliveries[index] === "path") {
@@ -219,7 +234,9 @@ export const filesForModel = async <T extends FilePart>(
   isCurrentRuntime: () => boolean,
 ): Promise<T[]> => {
   const converted = await partsForModel(model, files, directory, isCurrentRuntime)
-  return converted.flatMap(({ parts }) => parts)
+  return converted.flatMap(({ parts, images }) => images
+    ? [...parts, ...images.map(image => ({ ...parts[0], ...image }))]
+    : parts)
 }
 
 export const attachedFilesForModel = async (
@@ -230,11 +247,21 @@ export const attachedFilesForModel = async (
 ): Promise<AttachedFile[]> => {
   const parts = files.map(attachmentFilePart)
   const converted = await partsForModel(model, parts, directory, isCurrentRuntime)
-  return files.flatMap((file, index): AttachedFile[] => {
-    const { parts: [sent], copy } = converted[index]
+  return files.flatMap((input, index): AttachedFile[] => {
+    const { parts: [sent], copy, images } = converted[index]
     if (!sent) return []
-    if (sent !== parts[index]) {
-      return [{ ...file, mimeType: sent.mime, dataUrl: sent.url, original: { mimeType: file.mimeType, dataUrl: file.dataUrl } }]
+    const file = input.videoFrames ? { ...input } : input
+    if (file.videoFrames) delete file.videoFrames
+    if (sent.url !== file.dataUrl || sent.mime !== file.mimeType) {
+      const original = isPathNoteDataUrl(file.dataUrl) ? file.original : { mimeType: file.mimeType, dataUrl: file.dataUrl }
+      return [{ ...file, mimeType: sent.mime, dataUrl: sent.url, original }, ...(images ?? []).map((image): AttachedFile => {
+        const bytes = decodeDataUrl(image.url)
+        if (!bytes) throw new AttachmentPathSaveError([image.filename], false)
+        const jpeg = new File([bytes], image.filename, { type: image.mime })
+        return {
+          id: image.filename, filename: image.filename, file: jpeg, dataUrl: image.url, mimeType: image.mime, size: jpeg.size, source: "local",
+        }
+      })]
     }
     if (!copy) return [file]
     const note = new File([copy.text], file.filename, { type: "text/plain" })

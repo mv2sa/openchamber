@@ -25,6 +25,7 @@ export interface ComposerLanguageContext {
     knownSlashNames: ReadonlySet<string>;
     knownSnippetTriggers: ReadonlySet<string>;
     attachmentFilenames: readonly string[];
+    frameLabels?: ReadonlyMap<string, string>;
     pendingAttachmentFilenames?: ReadonlySet<string>;
     missingAttachments?: { names: readonly string[]; title: string };
     onChipOpen?: (target: ComposerChipTarget) => void;

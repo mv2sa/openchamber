@@ -1,0 +1,107 @@
+import { afterDelay } from '@/lib/timing/afterDelay';
+
+export const FRAME_LIMIT = 16;
+export type FrameCount = 'auto' | 'pins' | number;
+export type Frame = { ms: number; pinned: boolean; url: string; inlineImage?: Blob };
+export type FrameSelection = { count: FrameCount; frames: Frame[] };
+
+export function frameTime(ms: number) {
+    const seconds = Math.floor(ms / 1000);
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}.${String(ms % 1000).padStart(3, '0')}`;
+}
+
+export function frameTarget(count: FrameCount, duration: number, pins: number) {
+    if (count === 'pins') return pins;
+    const target = count === 'auto' ? Math.max(6, Math.min(12, Math.ceil(duration / 5))) : Math.max(1, Math.round(count));
+    return Math.min(FRAME_LIMIT, Math.max(target, pins));
+}
+
+export function pinFrame(frames: Frame[], pin: Frame, target = FRAME_LIMIT): Frame[] {
+    const rest = frames.filter(frame => Math.abs(frame.ms - pin.ms) >= 100);
+    if (rest.length >= target) {
+        const samples = rest.filter(frame => !frame.pinned);
+        if (samples.length) {
+            const nearest = samples.reduce((a, b) => Math.abs(a.ms - pin.ms) < Math.abs(b.ms - pin.ms) ? a : b);
+            rest.splice(rest.indexOf(nearest), 1);
+        } else if (rest.length >= FRAME_LIMIT) return frames;
+    }
+    return [...rest, pin].sort((a, b) => a.ms - b.ms);
+}
+
+export function sampleTimes(duration: number, count: FrameCount, pins: Frame[], fps?: number) {
+    if (!Number.isFinite(duration) || duration <= 0) return [];
+    const last = Math.max(0, Math.floor(1000 * duration - (fps ? 500 / fps : 1)));
+    const target = Math.min(frameTarget(count, duration, pins.length), Math.floor(last / 100) + 1,
+        fps ? Math.max(1, Math.round(fps * duration)) : FRAME_LIMIT);
+    const grid = Array.from({ length: target }, (_, i) => Math.round(last * (target === 1 ? 0.5 : i / (target - 1))));
+    for (const pin of pins) {
+        if (!grid.length) break;
+        const nearest = grid.reduce((a, b) => Math.abs(a - pin.ms) < Math.abs(b - pin.ms) ? a : b);
+        grid.splice(grid.indexOf(nearest), 1);
+    }
+    const times = grid.filter(ms => pins.every(pin => Math.abs(pin.ms - ms) >= 100));
+    while (times.length + pins.length < target) {
+        const sorted = [...times, ...pins.map(pin => pin.ms)].sort((a, b) => a - b);
+        const gaps = [-100, ...sorted, last + 100];
+        let best = 0;
+        for (let i = 1; i < gaps.length - 1; i++) {
+            if (gaps[i + 1] - gaps[i] > gaps[best + 1] - gaps[best]) best = i;
+        }
+        if (gaps[best + 1] - gaps[best] < 200) break;
+        times.push(Math.round((gaps[best] + gaps[best + 1]) / 2));
+    }
+    return times.sort((a, b) => a - b);
+}
+
+export function captureFrame(video: HTMLVideoElement, ms: number, pinned: boolean): Frame {
+    if (video.seeking || video.readyState < 2 || !video.videoWidth || !video.videoHeight) throw new Error('No decoded frame');
+    const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Canvas unavailable');
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const url = canvas.toDataURL('image/jpeg', 0.85);
+    if (!url.startsWith('data:image/jpeg;base64,')) throw new Error('JPEG encoding unavailable');
+    return { ms, pinned, url };
+}
+
+export function extractFrames(src: string, times: number[], signal: AbortSignal): Promise<Frame[]> {
+    if (!times.length) return Promise.resolve([]);
+    return new Promise((resolve, reject) => {
+        signal.throwIfAborted();
+        const video = document.createElement('video');
+        const frames: Frame[] = [];
+        const finish = (error?: Error) => {
+            cancelTimeout();
+            signal.removeEventListener('abort', fail);
+            video.onloadedmetadata = video.onseeked = video.onerror = null;
+            video.removeAttribute('src');
+            video.load();
+            if (error) reject(error);
+            else resolve(frames);
+        };
+        const fail = () => finish(new Error('Frame extraction interrupted'));
+        const cancelTimeout = afterDelay(20000, fail);
+        const seek = () => {
+            try {
+                if (frames.length >= Math.min(times.length, FRAME_LIMIT)) finish();
+                else video.currentTime = times[frames.length] / 1000;
+            } catch (error) { finish(error instanceof Error ? error : new Error('Video seek failed')); }
+        };
+        signal.addEventListener('abort', fail, { once: true });
+        video.muted = video.playsInline = true;
+        video.preload = 'auto';
+        video.crossOrigin = 'anonymous';
+        video.onloadedmetadata = seek;
+        video.onseeked = () => {
+            try {
+                frames.push(captureFrame(video, times[frames.length], false));
+                seek();
+            } catch (error) { finish(error instanceof Error ? error : new Error('Frame capture failed')); }
+        };
+        video.onerror = fail;
+        video.src = src;
+    });
+}

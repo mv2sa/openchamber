@@ -1,4 +1,5 @@
-import { expect, jest, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
+import * as timing from '@/lib/timing/everyDelay';
 import { Window } from 'happy-dom';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -12,7 +13,12 @@ test('the upload strip fills as bytes arrive and stays inside the file size', as
         key, descriptor: Object.getOwnPropertyDescriptor(globalThis, key),
     }));
     Object.assign(globalThis, { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true });
-    jest.useFakeTimers();
+    let tick: (() => void) | undefined;
+    const timer = spyOn(timing, 'everyDelay').mockImplementation((ms, run) => {
+        expect(ms).toBe(1000);
+        tick = run;
+        return () => { tick = undefined; };
+    });
     const host = document.createElement('div');
     const root = createRoot(host);
     const size = 16 * 1024 * 1024;
@@ -34,7 +40,7 @@ test('the upload strip fills as bytes arrive and stays inside the file size', as
         const bar = host.querySelector('[role="progressbar"]');
         const dot = host.querySelector('span[aria-hidden="true"]');
         expect(dot?.classList.contains('waiting-dim')).toBe(false);
-        await act(async () => { jest.advanceTimersByTime(1000); });
+        await act(async () => tick?.());
         expect(dot?.classList.contains('waiting-dim')).toBe(true);
         expect(bar?.classList.contains('waiting-dim')).toBe(false);
         expect(await update(size / 4)).toEqual(['25', 'scaleX(0.25)']);
@@ -58,7 +64,7 @@ test('the upload strip fills as bytes arrive and stays inside the file size', as
         expect(cancellations).toBe(1);
     } finally {
         await act(async () => root.unmount());
-        jest.useRealTimers();
+        timer.mockRestore();
         useAttachmentUploads.setState(new Map(), true);
         browser.close();
         for (const { key, descriptor } of previous) {

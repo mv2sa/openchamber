@@ -12,6 +12,8 @@ import { selectSnippetsForDirectory, useSnippetsStore } from '@/stores/useSnippe
 import { getChatDraftIdentityKey } from '@/lib/chatDraftPersistence';
 import { toast } from '@/components/ui';
 import { isVSCodeRuntime } from '@/lib/desktop';
+import { attachmentVideoSource } from '@/lib/messages/attachmentPreview';
+import { canSelectFrames } from '../attachments/videoFilmstrip';
 import { useReadReferenceLink, useReferenceScope } from '@/components/references/useAttachReferences';
 import { trackerItemLabel } from '@/components/sourceBoard/openTrackerItem';
 import { useRepositoryUrlMatcher } from '@/lib/source-control/repositoryUrlMatcher';
@@ -120,6 +122,7 @@ const createPastedReferenceLinks = () => {
 };
 
 type Dependencies = {
+    model?: ReturnType<typeof useComposerSelection>['currentModelMetadata'];
     selection: Pick<ReturnType<typeof useComposerSelection>, 'agents'>;
     sessionScope: Pick<ReturnType<typeof useComposerSessionScope>, 'activeRuntimeKey' | 'currentDirectory' | 'currentSessionId' | 'newSessionDraftOpen' | 'newSessionDraft' | 'attachedFiles' | 'chatDraftIdentity' | 'currentSessionDirectoryForSync' | 'inputMode' | 'snippetDirectory'>;
     column: Pick<ReturnType<typeof useComposerColumn>, 'columnPinned'>;
@@ -132,7 +135,7 @@ type Dependencies = {
 };
 
 export function useComposerLanguage({
-    selection, sessionScope, column, i18n, draftText, editorState, attachmentWork, preferences, largePasteScope,
+    selection, sessionScope, column, i18n, draftText, editorState, attachmentWork, preferences, largePasteScope, model,
 }: Dependencies) {
     const { agents } = selection;
     const {
@@ -405,6 +408,15 @@ export function useComposerLanguage({
 
     const openChip = React.useCallback((target: ComposerChipTarget) => chipOpenRef.current(target), []);
 
+    const frameLabels = React.useMemo(() => {
+        const labels = new Map<string, string>();
+        for (const { filename, size, mimeType, dataUrl, file, videoFrames } of attachedFiles) {
+            if (!canSelectFrames(model, size) || !attachmentVideoSource({ filename, mime: mimeType, url: dataUrl, file })) continue;
+            const count = videoFrames?.frames.length;
+            labels.set(filename.toLowerCase(), count ? t(count === 1 ? 'chat.frames.one' : 'chat.frames.count', { count }) : t('chat.frames.extract'));
+        }
+        return labels;
+    }, [attachedFiles, model, t]);
     const languageContext = React.useMemo<ComposerLanguageContext>(() => ({
         inputMode,
         onChipOpen: openChip,
@@ -415,6 +427,7 @@ export function useComposerLanguage({
         knownSlashNames: knownSlashNamesWithGuests,
         knownSnippetTriggers,
         attachmentFilenames,
+        frameLabels,
         pendingAttachmentFilenames: pendingPastedAttachmentFilenamesRef.current,
         missingAttachments: missingAttachmentNames.length > 0
             ? { names: missingAttachmentNames, title: t('chat.chatInput.attachment.unavailable') }
@@ -425,7 +438,7 @@ export function useComposerLanguage({
         sessionLinkOrigins,
         referenceLinkChips,
         sharedPageLinks: sharedPageLinks(linkedReferences),
-    }), [attachmentFilenames, confirmedMentionsRevision, currentTheme.metadata.variant, inputMode, knownAgentNames, knownSkillNames, knownSlashNamesWithGuests, knownSnippetTriggers, mentionDismissal, missingAttachmentNames, openChip, referenceLinkChips, linkedReferences, sessionLinkChips, sessionLinkOrigins, t, confirmedMentionsRef, pendingPastedAttachmentFilenamesRef]);
+    }), [attachmentFilenames, frameLabels, confirmedMentionsRevision, currentTheme.metadata.variant, inputMode, knownAgentNames, knownSkillNames, knownSlashNamesWithGuests, knownSnippetTriggers, mentionDismissal, missingAttachmentNames, openChip, referenceLinkChips, linkedReferences, sessionLinkChips, sessionLinkOrigins, t, confirmedMentionsRef, pendingPastedAttachmentFilenamesRef]);
 
     return {
         knownAgentNamesRef, setConfirmedMentionsRevision, guestCommands, readSessionMentionsBeforeSend,

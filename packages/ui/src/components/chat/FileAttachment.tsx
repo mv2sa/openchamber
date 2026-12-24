@@ -1,5 +1,8 @@
 import React, { memo } from 'react';
 import { useInputStore } from '@/sync/input-store';
+import { groupedFrames } from '@/lib/video/frameParts';
+import { frameTime, type Frame } from '@/lib/video/keyframes';
+import { FrameTile } from './message/VideoFrames';
 import { useUIStore } from '@/stores/useUIStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { toast } from '@/components/ui';
@@ -138,6 +141,15 @@ interface FilePart {
   source?: object;
 }
 
+function openFrame(name: string, frames: Frame[], frame: Frame, trigger: HTMLElement, show?: ShowToolPopup) {
+  const images = frames.map(item => ({
+    url: item.url, inlineImage: item.inlineImage, mime: 'image/jpeg',
+    filename: `${name} ${frameTime(item.ms).replace(':', '-')}.jpg`,
+  }));
+  const target = resolveAttachmentOpenTarget(images[frames.indexOf(frame)], images);
+  if (target?.kind === 'popup') show?.(target.popup, trigger);
+}
+
 function VideoTile({ video, file, name, open, fallback }: {
   video: PopupVideoSource;
   file: FilePart;
@@ -203,10 +215,14 @@ export const MessageFilesDisplay = memo(({ files, onShowPopup, compact = false, 
   if (fileItems.length === 0) return null;
 
   if (compact) {
+    const { groups, grouped } = groupedFrames(fileItems);
     const tileClass = 'relative flex-none snap-start h-16 rounded-lg overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-ring';
     const tiles = fileItems.map((file, index) => {
+      if (grouped.has(file)) return null;
       const fileName = attachmentTileName(file) || 'File';
       const openTarget = resolveOpenTarget(file);
+      const frames = groups.get(file);
+      if (frames && openTarget?.kind === 'popup' && openTarget.popup.video) openTarget.popup.filmstrip = { frames };
       const issueLinkKind = getIssueLinkKind(file);
       const isImage = Boolean(file.mime?.startsWith('image/') && file.url) && !issueLinkKind;
       const sizeText = formatFileSize(file.size);
@@ -259,9 +275,15 @@ export const MessageFilesDisplay = memo(({ files, onShowPopup, compact = false, 
         </Tooltip>
       );
       const video = openTarget?.kind === 'popup' && openTarget.popup.video;
-      return video
+      const tile = video
         ? <VideoTile key={file.id ?? index} file={file} video={video} name={fileName} open={open} fallback={fallback} />
         : fallback;
+      if (!frames) return tile;
+      return <React.Fragment key={file.id ?? index}>
+        {tile}
+        {frames.map(frame => <FrameTile key={frame.file.id ?? frame.ms} frame={frame}
+          open={trigger => openFrame(fileName, frames, frame, trigger, onShowPopup)} />)}
+      </React.Fragment>;
     });
     if (compactTilesOnly) return <>{tiles}</>;
     return (

@@ -22,9 +22,7 @@
 	<dict>
 		<key>NSExtensionAttributes</key>
 		<dict>
-			<!-- Text, one link, and up to 32 images or files. Past the eighth file the page
-			     names each one as refused, the way Android does; videos are not offered,
-			     since almost none fit the 10 MB file limit. -->
+			<!-- Past the eighth file the page names each one as refused. -->
 			<key>NSExtensionActivationRule</key>
 			<dict>
 				<key>NSExtensionActivationSupportsText</key>
@@ -32,6 +30,8 @@
 				<key>NSExtensionActivationSupportsWebURLWithMaxCount</key>
 				<integer>1</integer>
 				<key>NSExtensionActivationSupportsImageWithMaxCount</key>
+				<integer>32</integer>
+				<key>NSExtensionActivationSupportsMovieWithMaxCount</key>
 				<integer>32</integer>
 				<key>NSExtensionActivationSupportsFileWithMaxCount</key>
 				<integer>32</integer>

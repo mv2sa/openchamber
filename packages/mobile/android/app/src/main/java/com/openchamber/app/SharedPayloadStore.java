@@ -1,5 +1,6 @@
 package com.openchamber.app;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -27,10 +28,10 @@ public final class SharedPayloadStore {
 
     /** The most the bridge hands the page at once. */
     public static final int MAX_FILES = 8;
-    // The composer reads an attachment into the prompt below 10 MB and refuses it above, so a
-    // larger share is rejected here, before it is copied, rather than after.
+    // Only inline items cross the bridge as bytes. Staged videos share a separate disk budget.
     public static final long MAX_FILE_BYTES = 10L * 1024 * 1024;
     public static final long MAX_BATCH_BYTES = 32L * 1024 * 1024;
+    static final long MAX_VIDEO_BYTES = 1024L * 1024 * 1024;
 
     public static final String REASON_TOO_LARGE = "too-large";
     public static final String REASON_BATCH_LIMIT = "batch-limit";
@@ -110,6 +111,7 @@ public final class SharedPayloadStore {
 
     /** Forgets every share; tests only. */
     static synchronized void reset() {
+        discardPendingVideos();
         pending = null;
         inFlight.clear();
         settled.clear();
@@ -138,6 +140,7 @@ public final class SharedPayloadStore {
             if (pending != null && pending.signature != null && !pending.signature.equals(payload.signature)) {
                 settle(pending.signature);
             }
+            if (pending != payload) discardPendingVideos();
             pending = payload;
             target = listener;
         }
@@ -155,12 +158,29 @@ public final class SharedPayloadStore {
         return pending;
     }
 
+    static synchronized File pendingVideo(String name) {
+        if (pending != null) {
+            for (FilePayload item : pending.files) {
+                if (item.video != null && item.video.getName().equals(name)) return item.video;
+            }
+        }
+        return null;
+    }
+
+    private static void discardPendingVideos() {
+        if (pending == null) return;
+        for (FilePayload item : pending.files) {
+            if (item.video != null) item.video.delete();
+        }
+    }
+
     /** The page holds this share in its draft: it is done and never read or handed over again. */
     public static synchronized void accept(String signature) {
         if (signature == null) {
             return;
         }
         if (pending != null && signature.equals(pending.signature)) {
+            discardPendingVideos();
             pending = null;
         }
         settle(signature);
@@ -196,11 +216,17 @@ public final class SharedPayloadStore {
         public final String mimeType;
         /** Base64 without line breaks. */
         public final String data;
+        final File video;
 
         public FilePayload(String name, String mimeType, String data) {
+            this(name, mimeType, data, null);
+        }
+
+        FilePayload(String name, String mimeType, String data, File video) {
             this.name = name;
             this.mimeType = mimeType;
             this.data = data;
+            this.video = video;
         }
     }
 

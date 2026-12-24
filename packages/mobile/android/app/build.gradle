@@ -52,6 +52,7 @@ repositories {
 }
 
 dependencies {
+    implementation "androidx.media3:media3-transformer:1.11.2"
     implementation "com.squareup.okhttp3:okhttp:5.5.1"
     implementation fileTree(include: ['*.jar'], dir: 'libs')
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"

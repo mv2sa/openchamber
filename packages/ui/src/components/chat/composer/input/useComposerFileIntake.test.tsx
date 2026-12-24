@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import * as timing from '@/lib/timing/everyDelay';
 import { Window } from 'happy-dom';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -12,11 +13,14 @@ import { attachmentsCitedIn } from '@/lib/attachmentIdentity';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { getChatDraftIdentityKey, type ChatDraftIdentity } from '@/lib/chatDraftPersistence';
 import type { LargeTextPasteChoiceAction, LargeTextPasteChoiceKind } from '../ui/LargeTextPasteChoice';
-import { useComposerFileIntake, useComposerVideoOffer, videoDraftKey } from './useComposerFileIntake';
+import { useComposerFileIntake } from './useComposerFileIntake';
+import { useComposerVideoOffer } from '@/hooks/useComposerVideoOffer';
 import { useSessionUIStore } from '@/sync/session-ui-store';
+import { useSessionDraftsStore } from '@/stores/useSessionDraftsStore';
 import type { AttachedFile } from '@/stores/types/sessionTypes';
 import { I18nProvider } from '@/lib/i18n';
-import type { DownscaleReply } from '@/lib/video/downscale';
+import type { DownscaleReply, NativeTranscode } from '@/lib/video/downscale';
+import * as nativeVideo from '@/lib/video/nativeTranscode';
 import { createComposerText } from '../state/composerText';
 import { AttachmentDownscaleRow } from './AttachmentDownscaleRow';
 
@@ -114,7 +118,8 @@ describe('useComposerFileIntake', () => {
             mobileShell: { mobileShell: { expanded: true, expand: () => undefined } as never },
         };
         intake = useComposerFileIntake(dependencies);
-        const video = useComposerVideoOffer(dependencies.editorState.composerRef, videoDraftKey(identity, newDraftId));
+        const video = useComposerVideoOffer(dependencies.editorState.composerRef, identity ? getChatDraftIdentityKey(identity) : null,
+            newDraftId === null ? null : { draftId: newDraftId, target: 'project', directoryOverride: identity?.directory ?? null, bootstrapPendingDirectory: null });
         return (
             <I18nProvider>
                 {video && <AttachmentDownscaleRow offer={video} isMobile radius="12px" />}
@@ -216,6 +221,25 @@ describe('useComposerFileIntake', () => {
         };
         const bar = () => document.querySelector<HTMLElement>('[role="progressbar"]');
         const output = new File([new Uint8Array([0, 1, 2, 3])], 'small.webm', { type: 'video/webm' });
+        const expectLocalDraft = async (name: string) => {
+            const requests: string[] = [];
+            const request = spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+                if (init?.method === 'PUT') requests.push(String(init.body));
+                return new Response('{}');
+            });
+            try {
+                const attachments = useInputStore.getState().attachedFiles;
+                expect(attachments[0].dataUrl.startsWith('data:video/')).toBe(true);
+                await useSessionDraftsStore.getState().save(`draft-${name}`, {
+                    directory: '/repo', projectId: null, text: draft, mentions: [], attachments,
+                });
+                expect(requests).toHaveLength(1);
+                expect(requests[0]).not.toContain('data:video/');
+                expect(JSON.parse(requests[0])).toMatchObject({
+                    attachments: [], attachmentNotes: [{ reason: 'machine-bound', filename: name }],
+                });
+            } finally { request.mockRestore(); }
+        };
 
         beforeEach(() => {
             workers.length = 0;
@@ -271,6 +295,100 @@ describe('useComposerFileIntake', () => {
             expect(pendingWork.size).toBe(0);
             expect(draft).toBe('Keep this');
             expect(errorToasts).toEqual([]);
+        });
+
+        test('a shared MOV keeps its native source until Compress finishes or Cancel closes the offer', async () => {
+            const target = { runtimeKey: 'runtime', directory: '/repo', sessionId: 'draft:movie' };
+            identity = target;
+            useInputStore.setState({ attachmentDraftKey: getChatDraftIdentityKey(target), attachmentDrafts: new Map() });
+            await act(async () => root.render(<Harness />));
+            const source = {
+                name: 'Phone.MOV', type: 'video/quicktime', size: 167 * 1024 * 1024,
+                path: '/cache/filmstrip/7d9c70cc-9c73-4741-a903-76a86207083e.mov',
+            };
+            const jobs: Array<Parameters<NativeTranscode>[0]> = [];
+            let finish = (_file: File) => {};
+            spies.push(spyOn(nativeVideo, 'nativeEncoder').mockImplementation(() => (options) => {
+                jobs.push(options);
+                options.onProgress({ fraction: 0.43, phase: 'encoding', bytes: 0 });
+                return new Promise((resolve) => { finish = resolve; });
+            }));
+            let settled = 0;
+            const share = () => intake!.attachSharedFiles([source], {
+                target, leadingText: 'Watch this', writeAway: () => { throw new Error('Wrong draft'); },
+            }).then((rejected) => { expect(rejected).toEqual([]); settled++; });
+            let first = Promise.resolve();
+            await act(async () => { first = share(); });
+            expect(document.body.textContent).toContain('167 MB · 100 MB upload limit');
+            expect(jobs).toHaveLength(0);
+            expect(settled).toBe(0);
+            expect(writes).toEqual([]);
+            await click('Compress');
+            expect(jobs[0].file).toBe(source);
+            expect(jobs[0].target.resolution).toBe(1080);
+            expect(document.body.textContent).toContain('43%');
+            await click('Cancel');
+            await first;
+            expect(jobs[0].signal.aborted).toBe(true);
+            await act(async () => finish(output));
+            expect(attached).toEqual([]);
+            expect(draft).toContain('Watch this');
+            expect(settled).toBe(1);
+            let second = Promise.resolve();
+            await act(async () => { second = share(); });
+            await click('Compress');
+            await act(async () => finish(output));
+            await second;
+            expect(settled).toBe(2);
+            expect(attached).toEqual(['small.webm']);
+            expect(draft).toContain('[small.webm]');
+            expect(workers).toHaveLength(0);
+            expect(writes).toEqual([]);
+            await expectLocalDraft('small.webm');
+        });
+
+        test('a small staged original publishes a draft note without its bytes before Send', async () => {
+            const target = { runtimeKey: 'runtime', directory: '/repo', sessionId: 'draft:small' };
+            identity = target;
+            useInputStore.setState({ attachmentDraftKey: getChatDraftIdentityKey(target), attachmentDrafts: new Map() });
+            const original = new File([new Uint8Array([0, 1, 2, 3])], 'small.mov', { type: 'video/quicktime' });
+            const staged = { name: original.name, type: original.type, size: original.size, path: '/cache/filmstrip/7d9c70cc-9c73-4741-a903-76a86207083e.mov' };
+            spies.push(spyOn(nativeVideo, 'readStagedVideo').mockResolvedValue(original));
+            await act(async () => root.render(<Harness />));
+            await act(async () => {
+                expect(await intake!.attachSharedFiles([staged], { target, leadingText: '', writeAway: () => {} })).toEqual([]);
+            });
+            await expectLocalDraft('small.mov');
+            expect(writes).toEqual([]);
+        });
+
+        test('a shared original is kept locally for a path-only model, and optional at the direct limit', async () => {
+            const target = { runtimeKey: 'runtime', directory: '/repo', sessionId: 'draft:movie' };
+            identity = target;
+            useInputStore.setState({ attachmentDraftKey: getChatDraftIdentityKey(target), attachmentDrafts: new Map() });
+            const source = {
+                name: 'Phone.MOV', type: 'video/quicktime', size: 35 * 1024 * 1024,
+                path: '/cache/filmstrip/7d9c70cc-9c73-4741-a903-76a86207083e.mov',
+            };
+            const read = spyOn(nativeVideo, 'readStagedVideo').mockImplementation(async () => video(35));
+            spies.push(read, spyOn(nativeVideo, 'nativeEncoder').mockImplementation(() => async () => {
+                throw new Error('Original selection must not encode');
+            }));
+            const share = () => intake!.attachSharedFiles([source], { target, leadingText: '', writeAway: () => {} });
+            modelInput = ['text'];
+            await act(async () => root.render(<Harness />));
+            await act(async () => { expect(await share()).toEqual([]); });
+            expect(read).toHaveBeenCalledTimes(1);
+            expect(document.querySelector('button')).toBeNull();
+            modelInput = ['video'];
+            await act(async () => root.render(<Harness />));
+            await act(async () => { void share(); });
+            expect(document.body.textContent).toContain('35 MB · 20 MB direct model limit');
+            expect(read).toHaveBeenCalledTimes(1);
+            await click('Attach original');
+            expect(read).toHaveBeenCalledTimes(2);
+            expect(attached).toHaveLength(2);
+            expect(writes).toEqual([]);
         });
 
         test('only direct video models offer the smaller target, and attaching the original never starts an encoder', async () => {
@@ -405,21 +523,23 @@ describe('useComposerFileIntake', () => {
         });
 
         test('the working dot blinks while a moving bar keeps the last percentage', async () => {
-            jest.useFakeTimers();
-            try {
-                await pick(video(111));
-                await click('Compress');
-                await act(async () => workers[0].reply({ progress: { phase: 'retry', fraction: 0.12, bytes: 1000 } }));
-                const dot = document.querySelector('span[aria-hidden="true"]');
-                const dim = dot?.classList.contains('waiting-dim');
-                await act(async () => { jest.advanceTimersByTime(1000); });
-                expect(dot?.classList.contains('waiting-dim')).toBe(!dim);
-                expect(bar()?.style.transform).toBe('scaleX(0.12)');
-                expect(bar()?.classList.contains('waiting-dim')).toBe(false);
-                await click('Cancel');
-            } finally {
-                jest.useRealTimers();
-            }
+            let tick: (() => void) | undefined;
+            spies.push(spyOn(timing, 'everyDelay').mockImplementation((ms, run) => {
+                expect(ms).toBe(1000);
+                tick = run;
+                return () => { tick = undefined; };
+            }));
+            await pick(video(111));
+            await click('Compress');
+            await act(async () => workers[0].reply({ progress: { phase: 'retry', fraction: 0.12, bytes: 1000 } }));
+            const dot = document.querySelector('span[aria-hidden="true"]');
+            const dim = dot?.classList.contains('waiting-dim');
+            await act(async () => tick?.());
+            expect(dot?.classList.contains('waiting-dim')).toBe(!dim);
+            expect(bar()?.style.transform).toBe('scaleX(0.12)');
+            expect(bar()?.classList.contains('waiting-dim')).toBe(false);
+            await click('Cancel');
+            expect(tick).toBeUndefined();
         });
 
         test('a server change drops both the active job and unchosen clips', async () => {

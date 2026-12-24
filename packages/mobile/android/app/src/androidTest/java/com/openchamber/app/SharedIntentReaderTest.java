@@ -70,6 +70,28 @@ public class SharedIntentReaderTest {
     }
 
     @Test
+    public void anUnknownLengthMovieGoesToDiskUntilThePageAcceptsIt() {
+        long bytes = 167L * 1024 * 1024;
+        Uri uri = TestFilesProvider.addStream("capture.MOV", "application/octet-stream", bytes, false);
+        Intent intent = send(Intent.ACTION_SEND).setType("video/quicktime").putExtra(Intent.EXTRA_STREAM, uri);
+        SharedPayloadStore.SharedPayload payload = SharedIntentReader.read(intent, resolver);
+        SharedPayloadStore.put(payload);
+        try {
+            assertEquals(describe(payload), 1, payload.files.size());
+            SharedPayloadStore.FilePayload video = payload.files.get(0);
+            assertNull(video.data);
+            assertEquals("video/quicktime", video.mimeType);
+            assertEquals(bytes, video.video.length());
+            assertNull(SharedPayloadStore.pendingVideo(video.video.getAbsolutePath()));
+            assertEquals(video.video, SharedPayloadStore.pendingVideo(video.video.getName()));
+            SharedPayloadStore.accept(payload.signature);
+            assertFalse(video.video.exists());
+        } finally {
+            SharedPayloadStore.reset();
+        }
+    }
+
+    @Test
     public void readsATextShare() {
         Intent intent = send(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Summarise this thread");
 

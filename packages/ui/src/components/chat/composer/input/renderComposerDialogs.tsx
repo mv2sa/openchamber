@@ -143,7 +143,10 @@ export function renderComposerDialogs({
                 <ToolOutputDialog
                     popup={attachmentPreview}
                     onOpenChange={handleAttachmentPreviewOpenChange}
-                    onOpenChangeComplete={preview.handleAttachmentPreviewComplete}
+                    onOpenChangeComplete={(open) => {
+                        preview.handleAttachmentPreviewComplete(open);
+                        if (!open && attachmentPreview.filmstrip) editorState.composerRef.current?.focus({ preventScroll: true });
+                    }}
                     isMobile={isMobile}
                 />
             </React.Suspense>

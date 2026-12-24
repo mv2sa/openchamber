@@ -209,6 +209,14 @@ OpenAI's 25 MB upload limit. Other compatible servers may have lower limits.
 The finalization deadline includes audio already committed but still awaiting a
 transcript, as well as the uncommitted tail.
 
+Submitted clips set `recording: true`. Once two segments are waiting for
+recognition, the manager defers the cumulative chunk acknowledgement until
+a final transcript frees a slot. Count commits still awaiting a segment ID,
+including during local model startup. Refuse a third simultaneous commit.
+The client's eight-second upload window fits inside the shortest segment,
+so an in-flight window can finish arriving without starting a third job.
+Microphone streams continue to receive immediate acknowledgements.
+
 Pauses are found inside each ~1 s client chunk, not at chunk boundaries: the
 chunk is scored in 50 ms RMS frames; a frame is quiet when it is close to the
 stream's noise floor (the quietest frame in the last ~10 s, so a fan or a
