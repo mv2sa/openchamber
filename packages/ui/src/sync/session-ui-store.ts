@@ -18,7 +18,8 @@ import { useProjectsStore } from "@/stores/useProjectsStore"
 import { useSessionDisplayStore } from "@/stores/useSessionDisplayStore"
 import { syncSessionKnowledge } from "@/lib/sessionKnowledgeApi"
 import { fetchResponseStyleInstruction } from "@/lib/responseStyle"
-import { attachmentFilePart, filesForModel } from "./model-attachment-paths"
+import { attachmentFilePart, canDeliverVideoDirectly, filesForModel } from "./model-attachment-paths"
+import { committedVideo, confirmFrameDraft, discardFrameStage, finishVideoSubmission, frameStage } from "./staged-video"
 import { useGlobalSessionsStore, resolveGlobalSessionDirectory } from "@/stores/useGlobalSessionsStore"
 import { isDirectoryOfAnotherRuntime, isDirectoryUnknown, useDirectoryStore } from "@/stores/useDirectoryStore"
 import { fileDraftSessionInFolder } from "./draft-folder-target"
@@ -44,7 +45,7 @@ import { isVSCodeRuntime } from "@/lib/desktop"
 import { isVSCodeWithoutWorkspace } from "@/lib/vscodeBootstrap"
 import { composeForkSessionMessage } from "@/lib/messages/executionMeta"
 import { findLatestUserModelChoice } from "@/lib/messages/userModelChoice"
-import { noteDraftSendWaiting, waitForPendingDraftWorktreeRequest } from "@/lib/worktrees/pendingDraftWorktree"
+import { resolveDraftTargetDirectory } from "./draft-target-directory"
 import { waitForWorktreeBootstrap } from "@/lib/worktrees/worktreeBootstrap"
 import { getWorktreeSetupWaitEnabled } from "@/lib/openchamberConfig"
 import { resolveCreatedWorktreeStartDirectory, resolveStartDirectory, resolveWorktreeStartDirectory } from "@/lib/worktrees/worktreeStartDirectory"
@@ -863,35 +864,6 @@ const draftSessionCreateSelection = (selection: DraftSessionSelection): SessionC
   agent: trimAgent(selection.agent),
 })
 
-const resolveDraftTargetDirectory = async (draft: NewSessionDraftState): Promise<string | null> => {
-  const store = useSessionUIStore.getState()
-  let directory = draft.bootstrapPendingDirectory ?? draft.directoryOverride ?? null
-
-  if (draft.pendingWorktreeRequestId) {
-    const requestId = draft.pendingWorktreeRequestId
-    noteDraftSendWaiting(requestId, true)
-    try {
-      directory = await waitForPendingDraftWorktreeRequest(requestId)
-    } finally {
-      noteDraftSendWaiting(requestId, false)
-    }
-    store.resolvePendingDraftWorktreeTarget(requestId, directory)
-  }
-
-  if (draft.target === "chat") {
-    directory = await store.prepareChatDraftDirectory()
-    if (!directory) throw new Error("Failed to prepare chat directory")
-    const currentDraft = useSessionUIStore.getState().newSessionDraft
-    if (currentDraft.draftId === draft.draftId) {
-      useSessionUIStore.setState({
-        newSessionDraft: { ...currentDraft, preparedChatDirectory: null },
-      })
-    }
-  }
-
-  return directory
-}
-
 const resolveDraftCreateDirectory = async (draft: NewSessionDraftState, directory: string | null): Promise<string | null> => {
   const draftProjectId = draft.selectedProjectId ?? null
   await waitForWorktreeBootstrapIfConfigured(directory, draftProjectId)
@@ -904,7 +876,7 @@ const resolveDraftSessionDirectory = async (
   chatDirectoryCleanup: CapturedChatDirectoryCleanup | null,
 ): Promise<string | null | undefined> => {
   const draftProjectId = draft.selectedProjectId ?? null
-  let directory = await resolveDraftTargetDirectory(draft)
+  let directory = await resolveDraftTargetDirectory(useSessionUIStore, draft)
   await waitForWorktreeBootstrapIfConfigured(directory, draftProjectId)
   directory = await resolveDraftStartDirectory(directory, draftProjectId)
   const resolved = await resolveCreatableDraftDirectory(draft, directory)
@@ -1710,6 +1682,10 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     inputMode?: "normal" | "shell",
     options?: SendMessageOptions,
   ) => {
+    if (inputMode === "shell") {
+      attachments = undefined
+      additionalParts = undefined
+    }
     const capturedTarget = options?.target
     const effortRevision = options?.effortRevision ?? readEffortRevision(providerID, modelID)
     const isCurrentRuntimeInstance = options?.isCurrentRuntime ?? captureRuntimeInstance()
@@ -1750,6 +1726,8 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
       }
 
       if (!capturedTarget && !options?.sessionId && draft?.open) {
+        const staged = [...(attachments ?? []), ...(additionalParts ?? []).flatMap(part => part.attachments ?? [])].filter(frameStage)
+        const expectedDirectory = draft.target === "chat" ? draft.preparedChatDirectory : draft.bootstrapPendingDirectory ?? draft.directoryOverride
         if (sentDraftIds.has(draft.draftId)) throw new Error("The session is still being created.")
         sentDraftIds.add(draft.draftId)
         const selection: DraftSessionSelection = { providerID, modelID, agent: trimmedAgent, variant }
@@ -1757,9 +1735,16 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         let chatDirectoryCleanup: CapturedChatDirectoryCleanup | null = null
         try {
           chatDirectoryCleanup = await captureChatDirectoryCleanup(draft.target, capturedRuntimeKey)
-          if (getRuntimeKey() !== capturedRuntimeKey) throw new Error("Message was not sent because the runtime changed.")
-          directory = (await resolveDraftTargetDirectory(draft)) ?? opencodeClient.getDirectory() ?? null
+          if (getRuntimeKey() !== capturedRuntimeKey || !isCurrentRuntimeInstance()) throw new Error("Message was not sent because the runtime changed.")
+          directory = (await resolveDraftTargetDirectory(useSessionUIStore, draft, staged)) ?? opencodeClient.getDirectory() ?? null
           if (!directory) throw new Error("Failed to create session")
+          if (staged.length) {
+            const live = get().newSessionDraft
+            if (directory !== expectedDirectory || !live.open || live.draftId !== draft.draftId || live.target !== draft.target
+              || live.selectedProjectId !== draft.selectedProjectId || (live.target === "project" && directory !== (live.bootstrapPendingDirectory ?? live.directoryOverride))) {
+              throw new Error("Video destination changed")
+            }
+          }
           if (getRuntimeKey() !== capturedRuntimeKey || !isCurrentRuntimeInstance()) {
             throw new Error("Message was not sent because the runtime changed.")
           }
@@ -1783,6 +1768,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         const creation = (async () => {
           try {
             const createDirectory = await resolveDraftCreateDirectory(draft, sessionDirectory)
+            if (staged.length && (!isCurrentRuntimeInstance() || createDirectory !== sessionDirectory)) throw new Error("Video destination changed")
             const created = await createSessionAction(
               draft.title,
               createDirectory,
@@ -1808,6 +1794,10 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
               if (get().currentSessionId === sessionId) get().setCurrentSession(sessionId, createdDirectory, { transition: "submitted-draft" })
             }
             markSessionStatus(sessionId, createdDirectory, "busy")
+            if (staged.length) {
+              if (!isCurrentRuntimeInstance() || createdDirectory !== sessionDirectory) throw new Error("Video destination changed")
+              confirmFrameDraft(staged, draft.draftId, sessionDirectory, sessionId)
+            }
             await applyArmedGoal(sessionId, createdDirectory)
             if (inputMode !== "shell") await syncSessionKnowledge(createdDirectory, sessionId, await fetchResponseStyleInstruction(createdDirectory).catch(() => undefined), capturedRuntimeKey)
           } finally {
@@ -1816,7 +1806,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         })()
         creation.catch(() => undefined)
 
-        const draftParts: Array<{ id?: string; text: string; attachments?: AttachedFile[]; synthetic?: boolean; metadata?: ContextPartMetadata }> | undefined = draft.syntheticParts?.length
+        const draftParts: Array<{ id?: string; text: string; attachments?: AttachedFile[]; synthetic?: boolean; metadata?: ContextPartMetadata }> | undefined = inputMode !== "shell" && draft.syntheticParts?.length
           ? [...(additionalParts || []), ...draft.syntheticParts]
           : additionalParts
         const historyIdentity = createInputHistoryIdentity(capturedRuntimeKey, sessionDirectory, sessionId)
@@ -1830,9 +1820,14 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
 
         markPendingUserSendAnimation(sessionId)
 
-        const files = attachments?.map(attachmentFilePart)
-
         try {
+          const committed = new Map<AttachedFile, AttachedFile[]>()
+          if (staged.length) {
+            await creation
+            const model = useConfigStore.getState().getModelMetadata(providerID, modelID)
+            for (const file of staged) committed.set(file, await committedVideo(file, sessionId, sessionDirectory, canDeliverVideoDirectly(model, file.size)))
+          }
+          const convert = (files?: AttachedFile[]) => (committed.size ? files?.flatMap(file => committed.get(file) ?? file) : files)?.map(attachmentFilePart)
           const draftRoute = await routeMessage({
             runtimeKey: capturedRuntimeKey, isCurrentRuntime: isCurrentRuntimeInstance,
             sessionId,
@@ -1844,7 +1839,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
             agentMentionName,
             variant,
             inputMode,
-            files,
+            files: convert(attachments),
             appendSubmissions,
             delivery: options?.delivery,
             skills: options?.skills,
@@ -1854,9 +1849,10 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
             markBusy: false,
             additionalParts: draftParts?.map(({ attachments, ...part }) => ({
               ...part,
-              files: attachments?.map(attachmentFilePart),
+              files: convert(attachments),
             })),
           })
+          finishVideoSubmission(staged)
           if (draftRoute !== "shell" && options?.recordEffort && isCurrentRuntimeInstance()) {
             rememberEffort(providerID, modelID, variant ?? null, effortRevision)
           }
@@ -1867,6 +1863,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
           if (sessionCreated && isCurrentRuntimeInstance()) {
             markSessionStatus(sessionId, liveDirectory, "idle")
           } else if (!sessionCreated) {
+            if (draft.target === "chat") for (const file of staged) discardFrameStage(file, true)
             await deletePreparedChatDirectory(sessionDirectory, chatDirectoryCleanup)
             reopenDraftAfterFailedCreation(draft, sessionId, sessionDirectory, capturedRuntimeKey)
           }
@@ -1993,6 +1990,8 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         }
         throw error
       })
+      if (attachments) finishVideoSubmission(attachments)
+      for (const part of additionalParts ?? []) if (part.attachments) finishVideoSubmission(part.attachments)
       if (targetSessionId) options?.onSent?.({ route: routed, sessionId: targetSessionId })
       if (routed !== "shell" && options?.recordEffort && isCurrentRuntimeInstance()) {
         rememberEffort(providerID, modelID, variant ?? null, effortRevision)

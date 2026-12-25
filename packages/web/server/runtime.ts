@@ -2165,7 +2165,7 @@ const { gracefulShutdown, trackServerConnections } = createGracefulShutdownRunti
   shutdownTimeoutMs: SHUTDOWN_TIMEOUT,
   getExitOnShutdown: () => exitOnShutdown,
   getIsShuttingDown: () => isShuttingDown,
-  setIsShuttingDown: (value) => { isShuttingDown = value; if (value) { watchRuntime.stop(); void accountSync.stop(); managedConfigRuntime?.stopPluginReloads(); closeMachinesRuntimes(); } },
+  setIsShuttingDown: (value) => { isShuttingDown = value; if (value) { bootstrapRuntime.closeVideoFrames(); watchRuntime.stop(); void accountSync.stop(); managedConfigRuntime?.stopPluginReloads(); closeMachinesRuntimes(); } },
   syncToHmrState,
   openCodeWatcherRuntime,
   chatDirectoryCleanupRuntime,
@@ -2455,7 +2455,7 @@ async function main(options: WebUiServerOptions = {}) {
     pendingWorkflowNodes: poolRuntime.pendingWorkflowNodes, saveMachineIcon: async changes => { await settingsRuntime.persistResolvedSettings(changes); },
     dataDir: OPENCHAMBER_DATA_DIR, version: OPENCHAMBER_VERSION, chatsRoots: () => [OPENCHAMBER_CHATS_DIR, path.join(OPENCHAMBER_USER_CONFIG_ROOT, 'chats'), path.join(os.homedir(), '.config', 'openchamber', 'chats')], readSettings: readSettingsFromDiskMigrated, readSessionStates: () => sessionRuntime.getSessionStateSnapshot(true), openCodeClient: () => openCodeSessionClient(), getServerId: () => (relayServiceInstance ? relayServiceInstance.getServerId() : Promise.resolve(null)), authenticateClientToken: (token, req) => remoteClientAuthRuntime.authenticateBearerToken(token, req), agentsOff: { hubs: remoteClientAuthRuntime.hubsWithAgentsOff, subscribe: remoteClientAuthRuntime.subscribeAgentsOff }, readSessionMetadata: (sessionID) => readStoredSessionMetadata(sessionID), updateSessionMetadata: (sessionID, decide) => updateSessionMetadataWith(sessionID, decide), globalEventHub: globalMessageStreamHub, broadcastUiEvent: broadcastOpenChamberUiEvent, seedPendingRequests: sessionRuntime.replaceRemotePendingRequests, isSpaceSessionId: (sessionID) => spacesHost?.index.claimedBy(sessionID) != null, buildOpenCodeUrl, getOpenCodeAuthHeaders, isSessionArchived: (sessionID) => openChamberSessionService.sessionArchive.isArchived(sessionID), writeSlotSetting: async (total) => { await persistSettings({ nodeAgentSlots: total }); }, updateSettings: settingsRuntime.updateSettingsFromDisk, subscribeSettingsChanges: settingsRuntime.subscribeSettingsChanges, desktopForward: desktopSshForward, extend: machineWorkExtension({ accountKeys: () => accounts.keys, validateDirectory: async (directory) => { const validated = await validateDirectoryPath(directory); return validated.ok ? validated.directory : null; }, sessions: moveSessions, registerProject: settingsRuntime.registerSessionProject, accountRuntime: () => openChamberAccountRuntime, clientOfToken: async (token, req) => (await remoteClientAuthRuntime.authenticateBearerToken(token, req))?.client ?? null, broadcast: (event) => broadcastOpenChamberUiEvent(event), machineAccess, personDevice: RUNS_IN_DESKTOP_APP, secrets: openChamberControlService }),
   });
-  const bootstrapResult = bootstrapRuntime.setupBaseRoutes(app, {
+  uiAuthController = bootstrapRuntime.setupBaseRoutes(app, {
     process, clientRevoker, verifyAccountGrant: accountGrantVerifier(() => openChamberAccountRuntime, accounts.keys), accountLogin: accountLoginFor(() => openChamberAccountRuntime, accounts.browsers),
     openchamberVersion: OPENCHAMBER_VERSION,
     runtimeName: process.env.OPENCHAMBER_RUNTIME || 'web',
@@ -2558,9 +2558,9 @@ async function main(options: WebUiServerOptions = {}) {
     registerExternalBridgeRoutes: (expressApp) => managedConfigRuntime?.registerExternalBridgeRoutes(expressApp, sessionKnowledgeRuntime.isToolHost),
     desktopUpdater, getOpenCodeCompatibility,
     updateShellSource: { state: openCodeLifecycleState, skipStart: ENV_SKIP_OPENCODE_START, buildOpenCodeUrl, getOpenCodeAuthHeaders },
+    videoFrames: { openCodeLifecycleState, openCodeLifecycleRuntime, openCodeSessionClient, openCodeTrust, skipStart: ENV_SKIP_OPENCODE_START },
     skipBodyParsing: (req) => spacesHost?.skipsBodyParsing(req) === true || machines.skipsBodyParsing(req),
-  });
-  uiAuthController = bootstrapResult.uiAuthController;
+  }).uiAuthController;
   desktopWork.registerRoute(app, { hasDesktopRuntimeConfig: Boolean(getDesktopRuntimeConfig), isAuthorized: (req, res) => isRequestAuthorized(req, res, { tunnelAuthController, uiAuthController }) });
   app.use(spaceArchive.guard);
   app.use(machines.routeRemotes((req, res, next) => (spacesHost ? spacesHost.middleware(req, res, next) : next())));

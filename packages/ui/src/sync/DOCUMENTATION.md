@@ -394,6 +394,41 @@ so a cleared selection uses the `oc-frames-cleared:` prefix on the queue
 attachment ID. The UI strips the prefix when reading the attachment. The
 filename, file bytes and original attachment ID stay unchanged in the draft.
 
+### Video review before Send
+
+The explicit composer upload binds a temporary original to a runtime visit,
+draft, clip and exact directory. Its reference lives in memory under the
+browser `File` and attachment ID. An edit can clone an attachment record
+without transferring authority to a replacement file. Removing the clip,
+discarding the draft or leaving the runtime releases the temporary copy.
+The server expires abandoned requests independently.
+
+An existing session commits the original before queue or prompt conversion.
+A shell submission carries only the command. Ignore primary and additional
+files before resolving a draft or committing any temporary originals. Clearing
+the composer releases the reviewed clips that the command leaves unused.
+A shell fallback to Queue carries the command text without attachments or
+additional context. The rule covers every file, including a local video
+returned to ordinary upload on Send. A rejected enqueue restores the local draft.
+A new Chat uses the prepared folder for its live draft ID. Recheck the target
+before consuming the folder. A new session with a staged clip waits for the
+server to confirm its ID and location before converting any files. Ordinary
+first messages can still appear optimistically during creation. A failed
+Chat creation discards the consumed folder and invalidates its stage. When
+creation succeeds, retry uses that session and the same commit reference
+or saved path, including when the draft ran a magic prompt. A commit records
+the path for that runtime, session and folder. Hold the temporary source for
+further edits until prompt or queue acceptance, removal or expiry. An interrupted
+commit can leave a path note in the draft. Clearing the draft or removing any
+member of the note's group releases its original temporary source. A partial
+failure keeps every already saved path. Expiry ends extraction but a retry
+can still use its saved path. On a rejected prompt or enqueue, restore the
+original file and upload state with the submitted transcript group and
+frame selection, including a clear. These fields can change during commit.
+The group lets one citation include its existing transcript on retry.
+Queue Edit restores the path note and reviewed JPEGs without
+the local original, a pending upload flag or a temporary reference.
+
 Browsers can label TypeScript files as `video/mp2t`. Intake checks for text before applying the larger video limit. Text above 10 MiB stays on disk or waits for Send.
 
 Edit and Fork can restore a clip and its saved copy with independent IDs. The composer recognizes an adjacent copy by its note and filename so the warning lists the clip once. Disk clips with the same filename use their full paths to match saved sizes.

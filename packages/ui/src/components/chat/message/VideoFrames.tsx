@@ -1,4 +1,5 @@
 import React from 'react';
+import { useStore } from 'zustand';
 import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
 import { StatusImage } from '@/components/ui/status-image';
@@ -6,6 +7,7 @@ import { useI18n } from '@/lib/i18n';
 import { captureFrame, FRAME_LIMIT, frameTarget, frameTime, pinFrame, pinnedFrameAt, type Frame, type FrameSelection } from '@/lib/video/keyframes';
 import { useVideoFramePicker } from '@/hooks/useVideoFramePicker';
 import { useInputStore } from '@/sync/input-store';
+import { frameStage, frameStageStore, hasSavedVideo } from '@/sync/staged-video';
 import { useFramesPending } from '@/hooks/useAutoVideoFrames';
 import type { VideoFilmstrip } from './types';
 
@@ -58,14 +60,15 @@ function Scrubber({ frames, player, remove }: { frames: Frame[]; player: Player;
 
 function Picker({ player, clip, initial, close }: { player: Player; clip: Clip; initial?: FrameSelection; close: () => void }) {
     const { t } = useI18n();
-    const { time, setTime, duration, ready, fps, pending, failed, setFailed, choose, selection, setSelection } = useVideoFramePicker(player, clip, initial);
+    const { time, setTime, duration, ready, fps, step, pinTime, pending, pinning, pinOnServer, failed, setFailed, choose, selection, setSelection } = useVideoFramePicker(player, clip, initial);
+    const busy = pinning || pending !== null;
+    const expired = useStore(frameStageStore(clip)) === 'expired';
     const frames = selection?.frames ?? [];
     const pins = frames.filter(frame => frame.pinned);
     const pinned = Boolean(pinnedFrameAt(pins, time));
     const mode = pending ?? selection?.count ?? 'pins';
     const count = pending === null ? frames.length : frameTarget(mode, duration, pins.length);
 
-    const step = (seconds: number) => seek(player, (player.current?.currentTime ?? 0) + seconds);
     const togglePin = () => {
         const video = player.current;
         if (!video || video.seeking) return;
@@ -80,11 +83,14 @@ function Picker({ player, clip, initial, close }: { player: Player; clip: Clip; 
                 : frames.map(frame => frame === current ? { ...frame, pinned: false } : frame) });
             return;
         }
-        try {
-            const frame = captureFrame(video, ms, true);
+        const apply = (frame: Frame) => {
             const next = pinFrame(frames, frame, mode === 'pins' ? FRAME_LIMIT : count);
             setFailed(false);
             setSelection({ count: mode, frames: next });
+        };
+        if (frameStage(clip)) return void pinOnServer(pinTime(video), apply);
+        try {
+            apply(captureFrame(video, ms, true));
         } catch { setFailed(true); }
     };
 
@@ -102,15 +108,15 @@ function Picker({ player, clip, initial, close }: { player: Player; clip: Clip; 
         <div className="flex flex-wrap items-center justify-center gap-1">
             <output dir="ltr" className="typography-meta tabular-nums">{frameTime(time)}</output>
             <div dir="ltr" className="flex items-center">
-                <Button size="sm" variant="ghost" disabled={!duration} onClick={() => step(-0.5)}>−0.5s</Button>
-                <Button size="sm" variant="ghost" disabled={!duration || !fps} onClick={() => fps && step(-1 / fps)}>−1 {t('chat.frames.frame')}</Button>
-                <Button size="sm" variant="ghost" disabled={!duration || !fps} onClick={() => fps && step(1 / fps)}>+1 {t('chat.frames.frame')}</Button>
-                <Button size="sm" variant="ghost" disabled={!duration} onClick={() => step(0.5)}>+0.5s</Button>
+                <Button size="sm" variant="ghost" disabled={!duration} onClick={() => step('halfSecond', -1)}>−0.5s</Button>
+                <Button size="sm" variant="ghost" disabled={!duration || !fps} onClick={() => step('frame', -1)}>−1 {t('chat.frames.frame')}</Button>
+                <Button size="sm" variant="ghost" disabled={!duration || !fps} onClick={() => step('frame', 1)}>+1 {t('chat.frames.frame')}</Button>
+                <Button size="sm" variant="ghost" disabled={!duration} onClick={() => step('halfSecond', 1)}>+0.5s</Button>
             </div>
         </div>
         <div className="flex flex-wrap items-center justify-center gap-1">
             <Button size="sm" variant="outline" onClick={togglePin} aria-pressed={pinned}
-                disabled={!ready || pending !== null || (!pinned && pins.length >= FRAME_LIMIT)}>
+                disabled={!ready || busy || (!pinned && (expired || pins.length >= FRAME_LIMIT))}>
                 <Icon name="pushpin-2" />
                 <span className="grid">
                     <span className="col-start-1 row-start-1">{t(pinned ? 'chat.frames.unpin' : 'chat.frames.pin')}</span>
@@ -118,21 +124,22 @@ function Picker({ player, clip, initial, close }: { player: Player; clip: Clip; 
                         data-label={t(pinned ? 'chat.frames.pin' : 'chat.frames.unpin')} />
                 </span>
             </Button>
-            <Button size="sm" variant="chip" disabled={!duration} aria-pressed={mode === 'auto'} onClick={() => choose('auto')}>{t('chat.frames.auto')}</Button>
+            <Button size="sm" variant="chip" disabled={!duration || expired} aria-pressed={mode === 'auto'} onClick={() => choose('auto')}>{t('chat.frames.auto')}</Button>
             <div dir="ltr" className="flex items-center gap-1" role="group" aria-label={t('chat.frames.extract')}>
-                <Button size="icon" variant="ghost" disabled={count <= Math.max(1, pins.length)} onClick={() => choose(count - 1)}>−</Button>
-                <output className="typography-ui-label tabular-nums" aria-busy={pending !== null}>{count}</output>
-                <Button size="icon" variant="ghost" disabled={!duration || count >= FRAME_LIMIT} onClick={() => choose(count + 1)}>+</Button>
+                <Button size="icon" variant="ghost" disabled={expired || count <= Math.max(1, pins.length)} onClick={() => choose(count - 1)}>−</Button>
+                <output className="typography-ui-label tabular-nums" aria-busy={busy}>{count}</output>
+                <Button size="icon" variant="ghost" disabled={expired || !duration || count >= FRAME_LIMIT} onClick={() => choose(count + 1)}>+</Button>
             </div>
             <Button size="sm" variant="chip" disabled={!pins.length} aria-pressed={mode === 'pins' && pins.length > 0} onClick={() => choose('pins')}>{t('chat.frames.only')}</Button>
             <div className="flex items-center gap-1">
-                {pending !== null
+                {busy
                     ? <Button size="sm" variant="ghost" onClick={() => choose(null)}>{t('dialog.common.actions.cancel')}</Button>
                     : <Button size="sm" variant="ghost" disabled={!frames.length && !initial} onClick={() => finish()}>{t('chat.frames.skip')}</Button>}
-                <Button size="sm" disabled={pending !== null} onClick={() => finish(selection)}>{t('chat.frames.done')}</Button>
+                <Button size="sm" disabled={busy} onClick={() => finish(selection)}>{t('chat.frames.done')}</Button>
             </div>
         </div>
-        {failed && <p role="alert" className="text-center typography-meta text-destructive">{t('chat.frames.failed')}</p>}
+        {expired ? <p role="status" className="text-center typography-meta">{t(hasSavedVideo(clip) ? 'chat.frames.saved' : 'chat.frames.expired')}</p>
+            : failed && <p role="alert" className="text-center typography-meta text-destructive">{t('chat.frames.failed')}</p>}
     </div>;
 }
 

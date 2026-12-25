@@ -7,7 +7,8 @@ import { admitLoginAttempt, clearRateLimit, disposeLoginRateLimit, recordFailedA
 import type { BearerRequest, ClientInput, CreatedClient, RemoteClient } from '../client-auth/contracts.js';
 import type { PasskeyAccount, PasskeyOptions } from './ui-passkeys.js';
 import type { AccountLogin } from '../openchamber-account/server.js';
-import { checkAccountClaims, lockedAccountLogin, endedSessionCookies, markBrowserRemoved, sessionClaimsOf, type AccountSessionVerdict, type SessionAccount } from './account-session.js';
+import { checkAccountClaims, lockedAccountLogin, endedSessionCookies, markBrowserRemoved, type AccountSessionVerdict, type SessionAccount } from './account-session.js';
+import { signSessionToken } from './session-jwt.js';
 import { answerPendingAccountAccess, rememberRequestAccount, rememberRequestClient, requestAccountOf } from '../client-auth/client-connections.js';
 import { hasRelayProvenance } from '../relay/provenance.js';
 import { sendSessionStatus } from './session-status-response.js';
@@ -550,11 +551,7 @@ export const createUiAuth = ({
   const issueSession = async (req: Request, res: Response, { trustDevice = false, account = null }: { trustDevice?: boolean; account?: SessionAccount | null } = {}) => {
     const ttlMs = resolveSessionTtlMs(trustDevice);
     const { SignJWT } = await loadJose();
-    const token = await new SignJWT(account ? sessionClaimsOf(account) : { type: 'ui-session' })
-      .setProtectedHeader({ alg: 'HS256' })
-      .setIssuedAt()
-      .setExpirationTime(ttlMs / 1000 + 's')
-      .sign(jwtSecret);
+    const token = await signSessionToken(SignJWT, jwtSecret, account, ttlMs);
     setSessionCookie(req, res, token, ttlMs);
     return token;
   };

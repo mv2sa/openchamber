@@ -24,6 +24,8 @@ import { readUpdateShells, type UpdateShellSource } from '../self-update/shells.
 import type { SayTtsCapability } from '../tts/capability-runtime.js';
 import type { createUiAuth } from '../ui-auth/ui-auth.js';
 import { registerAccountLoginRoutes } from '../ui-auth/account-login.js';
+import { videoFrameAccess, type VideoFrameHost } from '../video-frames/access.js';
+import { registerVideoFrameRoutes } from '../video-frames/routes.js';
 import type { AccountLogin } from '../openchamber-account/server.js';
 
 type AgentTool = Pick<ReturnType<typeof createAgentToolRuntime>, 'authorizeRequest' | 'registerRoutes'>;
@@ -57,6 +59,7 @@ type BaseRoutesOptions =
   & SayTtsDependencies
   & {
     uiPassword: string | null;
+    videoFrames: VideoFrameHost;
     accountLogin?: AccountLogin | null;
     sessionRuntime: Required<SessionSnapshots>;
     agentToolRuntime: AgentTool;
@@ -84,6 +87,12 @@ export const createBootstrapRuntime = (dependencies: BootstrapDependencies) => {
     registerAgentToolRoutes = () => {},
     express,
   } = dependencies;
+
+  let videoFrames: ReturnType<typeof registerVideoFrameRoutes> | undefined;
+  const closeVideoFrames = () => {
+    videoFrames?.close();
+    videoFrames = undefined;
+  };
 
   const setupBaseRoutes = (app: Application, options: BaseRoutesOptions) => {
     const {
@@ -304,6 +313,12 @@ export const createBootstrapRuntime = (dependencies: BootstrapDependencies) => {
 
     registerExternalBridgeRoutes?.(app);
 
+    closeVideoFrames();
+    videoFrames = registerVideoFrameRoutes(app, {
+      express,
+      ...videoFrameAccess(options.videoFrames, uiAuthController, remoteClientAuthRuntime, tunnelAuthController),
+    });
+
     return {
       uiAuthController,
     };
@@ -311,5 +326,6 @@ export const createBootstrapRuntime = (dependencies: BootstrapDependencies) => {
 
   return {
     setupBaseRoutes,
+    closeVideoFrames,
   };
 };

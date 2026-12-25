@@ -28,7 +28,7 @@ let root: Root;
 let restoreToast: () => void;
 const originalRaf = globalThis.requestAnimationFrame;
 
-type Props = { target: typeof a; model: string; pinned?: boolean; btwModel?: string };
+type Props = { target: typeof a; model: string; pinned?: boolean; btwModel?: string; inputMode?: 'normal' | 'shell' };
 
 const metadata = (id: string) => {
     const providerId = id === 'video' ? 'google' : id;
@@ -36,7 +36,7 @@ const metadata = (id: string) => {
     return { id: video ? 'video' : id, providerId, name: id, modalities: { input: ['text', video ? 'video' : id] } };
 };
 
-function Probe({ target, model, pinned = false, btwModel }: Props) {
+function Probe({ target, model, pinned = false, btwModel, inputMode = 'normal' }: Props) {
     const btw = Boolean(btwModel);
     const identity = useShownSessionSelection(target);
     const column = { columnPinned: pinned };
@@ -45,7 +45,7 @@ function Probe({ target, model, pinned = false, btwModel }: Props) {
         isBtwActive: btw, btwComposerSessionId: btw ? identity.sessionId : null,
         activeRuntimeKey: identity.runtimeKey, chatDraftIdentity: identity,
         currentDirectory: identity.directory, currentSessionDirectoryForSync: identity.directory,
-        inputMode: 'normal' as const,
+        inputMode,
         snippetDirectory: identity.directory, newSessionDraftOpen: false,
         attachedFiles: useDraftAttachedFiles(identity),
     };
@@ -63,7 +63,7 @@ function Probe({ target, model, pinned = false, btwModel }: Props) {
     return null;
 }
 
-const show = (target: typeof a, model: string, live = target, options?: Pick<Props, 'pinned' | 'btwModel'>) => act(() => {
+const show = (target: typeof a, model: string, live = target, options?: Pick<Props, 'pinned' | 'btwModel' | 'inputMode'>) => act(() => {
     useSessionUIStore.setState({ currentSessionId: live.sessionId, currentSessionDirectory: live.directory });
     root.render(<I18nProvider><Probe target={target} model={model} {...options} /></I18nProvider>);
 });
@@ -107,6 +107,21 @@ for (const destination of [b, c]) {
         expect(warnings.length).toBe(1);
     });
 }
+
+test('shell mode dismisses the video path warning and leaves file citations quiet until a prompt', () => {
+    const dismiss = spyOn(toast, 'dismiss');
+    try {
+        show(a, 'notes');
+        attach();
+        expect(warnings.length).toBe(1);
+        show(a, 'notes', a, { inputMode: 'shell' });
+        expect(dismiss.mock.calls.map(call => call[0])).toContain('info');
+        show(a, 'other', a, { inputMode: 'shell' });
+        expect(warnings.length).toBe(1);
+        show(a, 'other');
+        expect(warnings.length).toBe(2);
+    } finally { dismiss.mockRestore(); }
+});
 
 test('a cold switch superseded by another project waits for the shown draft', () => {
     show(a, 'video');

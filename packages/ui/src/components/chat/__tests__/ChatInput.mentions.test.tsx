@@ -58,6 +58,7 @@ const location = { directory: DIRECTORY, project: { id: 'project', directory: DI
 const responseFor = (input: RequestInfo | URL) => {
   const path = new URL(input instanceof Request ? input.url : input.toString(), 'http://localhost/').pathname;
   if (path === '/api/config/settings') return Response.json({ projects: [{ id: 'project', path: DIRECTORY }] });
+  if (path === '/api/magic-prompts') return Response.json({ version: 1, overrides: {} });
   if (path === '/api/fs/git-dirs') return Response.json({ repositories: [], complete: true });
   if (path === '/api/config/skills') {
     const url = new URL(input instanceof Request ? input.url : input.toString(), 'http://localhost/');
@@ -143,6 +144,8 @@ const { useSessionGoalArmStore } = await import('@/stores/useSessionGoalArmStore
 const { createContextPart } = await import('@/lib/messages/contextParts');
 const { readLinkedReferences } = await import('../composer/linkedReferenceDrafts');
 const attachmentInput = await import('@/sync/input-store');
+const { rememberFrameStage, discardFrameStage } = await import('@/sync/staged-video');
+const { useAutoReviewStore } = await import('@/stores/useAutoReviewStore');
 const { setOptimisticRefs } = await import('@/sync/session-actions');
 
 const sdk = OpenCode.make({ baseUrl: 'https://sync.test', fetch: async (request) => responseFor(request) });
@@ -283,6 +286,132 @@ const sendResolvingSelection = async (params: Parameters<typeof opencodeClient.s
   return 'msg';
 };
 
+for (const fallback of [false, true]) test(`shell ${fallback ? 'auto-review queue' : 'Send'} ignores a recovered upload, other files and file mentions`, async () => {
+  const originalFetch = globalThis.fetch;
+  const reviewState = useAutoReviewStore.getState();
+  const shell = spyOn(opencodeClient, 'shellSession').mockResolvedValue('msg_shell');
+  const queue = spyOn(useMessageQueueStore.getState(), 'addToQueue').mockResolvedValue(undefined);
+  const upload = spyOn(opencodeClient, 'writeOpenCodeTempFiles').mockImplementation(async (_, files) =>
+    files.map(({ filename }) => ({ filename, path: `/saved/${filename}` })));
+  const list = spyOn(opencodeClient, 'listLocalDirectory').mockRejectedValue(new Error('offline'));
+  const requests: string[] = [];
+  const clip = { id: 'clip', filename: 'clip.mp4', file: new File(['clip'], 'clip.mp4', { type: 'video/mp4' }),
+    size: 4, mimeType: 'video/mp4', saveOnSend: true, source: 'local' as const, dataUrl: '',
+    videoFrames: { count: 'auto' as const, frames: [{ ms: 0, pinned: false, url: 'data:image/jpeg;base64,/9j/2Q==' }] } };
+  const note = { id: 'note', filename: 'note.txt', file: new File(['note'], 'note.txt'), size: 4,
+    source: 'local' as const, mimeType: 'text/plain', dataUrl: 'data:text/plain;base64,bm90ZQ==' };
+  try {
+    await withComposer(async ({ sessionId, container, view, key }) => {
+      if (fallback) await act(async () => useAutoReviewStore.setState({ runs: { [`\n${sessionId}`]: {
+        originalSessionID: sessionId, reviewSessionID: 'ses_fixture', directory: DIRECTORY, status: 'running',
+        step: 'implement', round: 1, maxRounds: 2, startedAt: 1, updatedAt: 1,
+      } } }));
+      await act(async () => {
+        rememberFrameStage(clip, { runtimeId: 'fixture', host: 'fixture', current: () => true }, {
+          draftId: 'draft', clipId: clip.id, directory: DIRECTORY, sessionId, stageId: 'expired',
+        }, null, Date.now() + 60000);
+        discardFrameStage(clip, true);
+        attachmentInput.useInputStore.getState().setAttachedFiles([clip, note]);
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '[clip.mp4] [note.txt]' }, selection: { anchor: 0 } });
+      });
+      const recover = container.querySelector<HTMLButtonElement>('button[aria-label="Upload on Send: clip.mp4"]');
+      if (!recover) throw new Error('Missing video recovery choice');
+      await act(async () => recover.click());
+      expect(attachmentInput.useInputStore.getState().attachedFiles[0]?.saveOnSend).toBe(true);
+      await act(async () => view.dispatch({ selection: { anchor: 0 } }));
+      await key('!');
+      await act(async () => view.dispatch({ changes: { from: 0, insert: 'echo @shot.png @src/file.txt ' }, userEvent: 'input.type' }));
+      const command = view.state.doc.toString();
+      const listings = list.mock.calls.length;
+      globalThis.fetch = async (input, init) => {
+        const url = String(input);
+        if (url.includes('/api/fs/raw') || url.includes('/api/video-frames/')) requests.push(url);
+        return originalFetch(input, init);
+      };
+      await act(async () => { container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+      await settle();
+      expect({ writes: upload.mock.calls.length, listings: list.mock.calls.length - listings, requests }).toEqual({ writes: 0, listings: 0, requests: [] });
+      expect(shell.mock.calls.length).toBe(fallback ? 0 : 1);
+      expect(queue.mock.calls.length).toBe(fallback ? 1 : 0);
+      if (fallback) {
+        const payload = queue.mock.calls[0][1];
+        expect(payload.content).toBe(command);
+        expect(payload.text).toBe(command);
+        expect(payload.attachments).toBeUndefined();
+        expect(payload.context).toBeUndefined();
+      } else expect(shell.mock.calls[0][0]).toEqual({ command, sessionId, runtimeKey: getRuntimeKey(), directory: DIRECTORY });
+      expect(attachmentInput.useInputStore.getState().attachedFiles).toEqual([]);
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    useAutoReviewStore.setState(reviewState, true);
+    discardFrameStage(clip);
+    for (const spy of [shell, queue, upload, list]) spy.mockRestore();
+  }
+});
+
+for (const action of ['Send', 'Queue']) for (const pause of ['listing', 'listing and switch back', 'first image', 'conversion']) {
+  test(`${action} stops reading image mentions after entering shell during ${pause} until explicit retry`, async () => {
+    const originalFetch = globalThis.fetch;
+    const { followUpBehavior } = useMessageQueueStore.getState();
+    const send = spyOn(opencodeClient, 'sendMessage').mockImplementation(sendResolvingSelection);
+    const shell = spyOn(opencodeClient, 'shellSession').mockResolvedValue('msg_shell');
+    const add = spyOn(useMessageQueueStore.getState(), 'addToQueue').mockResolvedValue(undefined);
+    const write = spyOn(opencodeClient, 'writeOpenCodeTempFiles').mockResolvedValue([]);
+    const entries = ['shot.png', 'other.png'].map(name => ({ name, path: `${DIRECTORY}/${name}`, isFile: true, isDirectory: false }));
+    const list = spyOn(opencodeClient, 'listLocalDirectory').mockResolvedValue(entries);
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const prepare = spyOn(attachmentInput, 'prepareLocalAttachments').mockImplementation(async file => {
+      if (pause === 'conversion') await wait;
+      return [{ id: file.name, file, filename: file.name, mimeType: 'image/png', size: file.size,
+        dataUrl: 'data:image/png;base64,c2hvdA==', source: 'local' }];
+    });
+    const reads: string[] = [];
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), 'http://localhost/');
+      if (url.pathname !== '/api/fs/raw') return originalFetch(input, init);
+      reads.push(url.searchParams.get('path') ?? '');
+      if (pause === 'first image') await wait;
+      return new Response('image bytes');
+    };
+    try {
+      await withComposer(async ({ sessionId, view, type, key }) => {
+        if (action === 'Queue') await act(async () => {
+          useMessageQueueStore.setState({ followUpBehavior: 'queue' });
+          getSyncChildStores().ensureChild(DIRECTORY, { bootstrap: false }).setState({ session_status: { [sessionId]: { type: 'busy' } } });
+        });
+        const prompt = 'inspect @shot.png @other.png ';
+        await type(prompt);
+        const listings = list.mock.calls.length;
+        if (pause.startsWith('listing')) list.mockImplementationOnce(async () => { await wait; return entries; });
+        await key('Enter');
+        expect(list.mock.calls.length).toBe(listings + 1);
+        expect(reads).toEqual(pause.startsWith('listing') ? [] : [entries[0].path]);
+        expect(prepare.mock.calls.length).toBe(pause === 'conversion' ? 1 : 0);
+        const before = { reads: [...reads], prepared: prepare.mock.calls.length };
+        await act(async () => view.dispatch({ selection: { anchor: 0 } }));
+        await key('!');
+        if (pause === 'listing and switch back') await key('Escape');
+        await act(async () => release());
+        await settle();
+        expect({ reads, prepared: prepare.mock.calls.length }).toEqual(before);
+        expect([write, shell, send, add].map(spy => spy.mock.calls.length)).toEqual([0, 0, 0, 0]);
+        expect(view.state.doc.toString()).toBe(prompt);
+        if (pause !== 'listing and switch back') await key('Escape');
+        await key('Enter');
+        expect(reads.slice(before.reads.length)).toEqual(entries.map(entry => entry.path));
+        expect([write, shell, send, add].map(spy => spy.mock.calls.length)).toEqual(action === 'Queue' ? [0, 0, 0, 1] : [0, 0, 1, 0]);
+      });
+    } finally {
+      release();
+      globalThis.fetch = originalFetch;
+      useMessageQueueStore.setState({ followUpBehavior });
+      for (const spy of [send, shell, add, write, list, prepare]) spy.mockRestore();
+    }
+  });
+}
+
 test('a picker choice during attachment preparation survives the composer send', async () => {
   const originalFetch = globalThis.fetch;
   const send = spyOn(opencodeClient, 'sendMessage').mockImplementation(sendResolvingSelection);
@@ -362,7 +491,7 @@ test('the queued row Send preserves the newer remembered effort', async () => {
   }
 });
 
-test('in VS Code, a queued row Send marks the row delivered once OpenCode confirms it as a prompt; a failed Send, an Edit or a shell run marks nothing, and a failed mark leaves the send alone', async () => {
+test('in VS Code, queued Send always delivers a prompt, including beside a shell draft; failed Send and Edit mark nothing', async () => {
   registerRuntimeAPIs({ ...runtimeAPIs, runtime: { ...runtimeAPIs.runtime, isVSCode: true } });
   const locks = Object.getOwnPropertyDescriptor(browser.navigator, 'locks');
   let lockFails = false;
@@ -396,15 +525,19 @@ test('in VS Code, a queued row Send marks the row delivered once OpenCode confir
 
       await act(async () => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '' } }));
       await pressKey('!');
+      await act(async () => view.dispatch(view.state.replaceSelection('keep my shell draft')));
       await press(row('queued-shell'), 'send');
+      expect(view.state.doc.toString()).toBe('keep my shell draft');
+      expect(shell.mock.calls).toHaveLength(0);
+      expect(send.mock.calls.at(-1)?.[0].text).toBe('queued-shell');
+      expect(isQueuedDelivered('queued-shell')).toBe(true);
       await pressKey('Escape');
-      expect([shell.mock.calls.length, isQueuedDelivered('queued-shell')]).toEqual([1, false]);
 
       await act(async () => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '' } }));
       lockFails = true;
       await press(row('queued-unmarked'), 'send');
 
-      expect(send.mock.calls.length).toBe(3);
+      expect(send.mock.calls.length).toBe(4);
       expect([isQueuedDelivered('queued-unmarked'), view.state.doc.toString()]).toEqual([false, '']);
     });
   } finally {
@@ -415,6 +548,86 @@ test('in VS Code, a queued row Send marks the row delivered once OpenCode confir
     registerRuntimeAPIs(null);
     shell.mockRestore();
     take.mockRestore();
+    send.mockRestore();
+  }
+});
+
+for (const prompt of ['review [notes.txt]', '/debug [notes.txt]']) {
+  for (const leave of ['Escape', 'switch session']) test(`rejected ${prompt} waits for ${leave} before restoring text and files beside a shell command`, async () => {
+    let fail!: (error: Error) => void;
+    const send = spyOn(opencodeClient, 'sendMessage').mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
+    const shell = spyOn(opencodeClient, 'shellSession').mockResolvedValue('msg_shell');
+    const notes = {
+      id: 'note', file: new File(['notes'], 'notes.txt', { type: 'text/plain' }), filename: 'notes.txt',
+      mimeType: 'text/plain', size: 5, source: 'local' as const, dataUrl: 'data:text/plain;base64,bm90ZXM=',
+    };
+    try {
+      await withComposer(async ({ sessionId, view, type, key }) => {
+        const identity = { runtimeKey: getRuntimeKey(), directory: DIRECTORY, sessionId };
+        await type(prompt);
+        await act(async () => attachmentInput.useInputStore.getState().setAttachedFiles([notes]));
+        await key('Enter');
+        expect(send).toHaveBeenCalledTimes(1);
+        if (prompt.startsWith('/debug')) expect(send.mock.calls[0][0].text).not.toContain('/debug');
+        expect(view.state.doc.toString()).toBe('');
+        await key('!');
+        await type('pwd');
+        await act(async () => fail(new Error('prompt rejected')));
+        await settle();
+        expect(view.state.doc.toString()).toBe('pwd');
+        expect(attachmentInput.useInputStore.getState().attachedFiles).toEqual([]);
+        await type(' -P');
+        if (leave === 'Escape') await key('Escape');
+        else {
+          await act(async () => useSessionUIStore.setState({ currentSessionId: `${sessionId}_other` }));
+          await settle();
+          expect(view.state.doc.toString()).toBe('');
+          expect(attachmentInput.useInputStore.getState().attachedFiles).toEqual([]);
+          expect(readChatDraft(identity).text).toBe(`pwd -P\n\n${prompt}`);
+          await act(async () => useSessionUIStore.setState({ currentSessionId: sessionId }));
+          await settle();
+        }
+        expect(view.state.doc.toString()).toBe(`pwd -P\n\n${prompt}`);
+        expect(attachmentInput.useInputStore.getState().attachedFiles.map(file => file.id)).toEqual(['note']);
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(shell).not.toHaveBeenCalled();
+      });
+    } finally {
+      send.mockRestore();
+      shell.mockRestore();
+    }
+  });
+}
+
+test('a rejected queued prompt waits for shell mode to end before restoring its text and file', async () => {
+  const send = spyOn(opencodeClient, 'sendMessage').mockRejectedValue(new Error('session.prompt failed: unexpected status'));
+  const shell = spyOn(opencodeClient, 'shellSession').mockResolvedValue('msg_shell');
+  const notes = {
+    id: 'queued-note', file: new File(['notes'], 'notes.txt', { type: 'text/plain' }), filename: 'notes.txt',
+    mimeType: 'text/plain', size: 5, source: 'local' as const, dataUrl: 'data:text/plain;base64,bm90ZXM=',
+  };
+  const queued = { id: 'queued-retry', content: 'review [notes.txt]', text: 'review [notes.txt]', createdAt: 1,
+    attachments: [notes], sendConfig: { providerID: 'provider', modelID: 'model' } };
+  const take = spyOn(useMessageQueueStore.getState(), 'takeForSend').mockResolvedValue([queued]);
+  try {
+    await withComposer(async ({ sessionId, container, view, key }) => {
+      await key('!');
+      await act(async () => view.dispatch(view.state.replaceSelection('live shell draft')));
+      const queueKey = getMessageQueueKey({ runtimeKey: getRuntimeKey(), directory: DIRECTORY, sessionId });
+      await act(async () => useMessageQueueStore.setState({ queuedMessages: { [queueKey]: [queued] } }));
+      await clickQueuedSend(container);
+      expect(send.mock.calls).toHaveLength(1);
+      expect(shell.mock.calls).toHaveLength(0);
+      expect(view.state.doc.toString()).toBe('live shell draft');
+      expect(attachmentInput.useInputStore.getState().attachedFiles).toEqual([]);
+      await key('Escape');
+      expect(view.state.doc.toString()).toBe('live shell draft\n\nreview [notes.txt]');
+      expect(attachmentInput.useInputStore.getState().attachedFiles.map(file => file.filename)).toEqual(['notes.txt']);
+    });
+  } finally {
+    useMessageQueueStore.setState({ queuedMessages: {} });
+    take.mockRestore();
+    shell.mockRestore();
     send.mockRestore();
   }
 });
@@ -1972,6 +2185,59 @@ test('completion follows text inserted before it and is removed with the referen
     await act(async () => view.dispatch({ selection: { anchor: 7, head: view.state.doc.length } }));
     await type('@coder review');
     expect(rows().some((row) => row.textContent?.includes(review.title))).toBe(true);
+  });
+});
+
+test('opening a multi-run from an answer keeps the prompt in the new draft and the source draft intact', async () => {
+  const { openParallelComposer } = await import('@/lib/multirun/openParallelComposer');
+  const { MULTIRUN_EXECUTION_FORK_PROMPT_META_TEXT } = await import('@/lib/messages/executionMeta');
+  await withComposer(async ({ sessionId, container, view, type }) => {
+    const source = { runtimeKey: getRuntimeKey(), directory: DIRECTORY, sessionId };
+    const original = 'unfinished question';
+    await type(original);
+    for (const answer of ['Bumped. Two errors came up.', 'The second answer']) {
+      const prompt = `${MULTIRUN_EXECUTION_FORK_PROMPT_META_TEXT}\n\n${answer}`;
+      await act(async () => openParallelComposer(prompt));
+      await settle();
+      const leave = container.querySelector<HTMLButtonElement>('button[aria-label="Leave parallel mode"]');
+      if (!leave) throw new Error('The multi-run composer did not open');
+      expect(useUIStore.getState().parallelComposerRequest).toBeNull();
+      expect(view.state.doc.toString()).toBe(prompt);
+      expect(readChatDraft(source).text).toBe(original);
+      await act(async () => leave.click());
+      await settle();
+      expect(container.querySelector('[data-parallel-composer]')).toBeNull();
+      expect(view.state.doc.toString()).toBe(prompt);
+    }
+  });
+});
+
+for (const cancelled of [false, true]) test(`a saved project draft keeps its text and attachments with a ${cancelled ? 'cancelled' : 'pending empty'} multi-run request`, async () => {
+  const { workDraftComposerKey } = await import('@/lib/chatDraftPersistence');
+  await withComposer(async ({ sessionId, container, view }) => {
+    const workDraftId = `saved-${sessionId}`;
+    const draft = { runtimeKey: getRuntimeKey(), directory: DIRECTORY, sessionId: workDraftComposerKey(workDraftId) };
+    const text = 'saved notes [notes.txt]';
+    writeChatDraft(draft, text, []);
+    const note = { id: 'notes', filename: 'notes.txt', file: new File(['notes'], 'notes.txt'), size: 5,
+      source: 'local' as const, mimeType: 'text/plain', dataUrl: 'data:text/plain;base64,bm90ZXM=' };
+    await act(async () => {
+      attachmentInput.useInputStore.getState().setAttachedFiles([note], draft);
+      useUIStore.getState().requestParallelComposer(cancelled ? 'cancelled answer' : '');
+    });
+    const pending = useUIStore.getState().parallelComposerRequest;
+    if (!pending) throw new Error('Expected the request to wait for a project draft');
+    expect(pending.prompt).toBe(cancelled ? 'cancelled answer' : '');
+    expect(container.querySelector('[data-parallel-composer]')).toBeNull();
+    if (cancelled) await act(async () => useUIStore.getState().consumeParallelComposerRequest(pending.id));
+    await act(async () => useSessionUIStore.getState().openNewSessionDraft({
+      workDraftId, target: 'project', selectedProjectId: 'project', directoryOverride: DIRECTORY,
+    }));
+    await settle();
+    expect(useUIStore.getState().parallelComposerRequest).toBeNull();
+    expect(Boolean(container.querySelector('[data-parallel-composer]'))).toBe(!cancelled);
+    expect(view.state.doc.toString()).toBe(text);
+    expect(attachmentInput.useInputStore.getState().attachedFiles).toEqual([note]);
   });
 });
 

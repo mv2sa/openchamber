@@ -42,9 +42,15 @@ export function useComposerAttachmentCompatibility({
     useComposerTextEffect(draftText.composerText, (text) => {
         if (!selectionMatches) return;
         const checked = checkedDrafts.current;
+        const warning = videoWarning.current;
+        if (inputMode === 'shell') {
+            if (warning) toast.dismiss(warning.id);
+            videoWarning.current = null;
+            checked.delete(draftKey);
+            return;
+        }
         const cited = attachedFiles.length ? attachmentsToSend(text) : [];
         const files = cited.length > 1 ? shownAttachments(cited) : cited;
-        const warning = videoWarning.current;
         if (warning && files.some(file => warning.clips.has(file.id) && autoFrameSource(file, inputs))) {
             toast.dismiss(warning.id);
             videoWarning.current = null;
@@ -120,6 +126,6 @@ export function useComposerAttachmentCompatibility({
             const clips = incompatibleFiles.filter(entry => entry.modality === 'video').map(entry => entry.attachment.id);
             videoWarning.current = { id: warningId, clips: new Set(clips) };
         }
-    }, [selectionMatches, draftKey, attachedFiles, attachmentsToSend, inlineDrafts, model, inputs, t]);
+    }, [selectionMatches, draftKey, attachedFiles, attachmentsToSend, inlineDrafts, model, inputs, inputMode, t]);
     return inputs;
 }

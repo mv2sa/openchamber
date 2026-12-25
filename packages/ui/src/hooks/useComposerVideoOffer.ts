@@ -17,7 +17,7 @@ export type VideoOffer = {
     progress: StoreApi<number | null>;
     stage: 'choice' | 'compressing' | 'pending' | 'project';
     compress: () => void;
-    sendWhenReady: (send: (id: string) => void, text: ComposerText) => void;
+    sendWhenReady: (send: (id: string) => void, text: ComposerText, modeSignal: AbortSignal) => void;
     attachOriginal?: () => void;
     cancel: () => void;
 };
@@ -47,13 +47,14 @@ export function pendingVideoOffer(composerRef: ComposerRef, draftKey: string | n
 
 export function holdForVideo(
     composerRef: ComposerRef, draftKey: string | null, options: SubmitOptions | undefined,
-    submit: ComposerSendHandlers['handleSubmitRef'], text: ComposerText, allowSend: boolean,
+    submit: ComposerSendHandlers['handleSubmitRef'], text: ComposerText, modeSignal: AbortSignal | null,
 ) {
     const queue = composerVideoQueue(composerRef, draftKey);
     const offer = queue?.offers[0];
     if (!queue || !offer) return false;
-    if (allowSend && options?.startedInDraft === undefined && options?.presetText === undefined) {
+    if (modeSignal && options?.startedInDraft === undefined && options?.presetText === undefined) {
         offer.sendWhenReady((id) => {
+            if (modeSignal.aborted) return;
             const message = text.get();
             const target = queue.draftKey;
             const isCurrent = () => {
@@ -70,7 +71,7 @@ export function holdForVideo(
                 };
             };
             if (isCurrent()) void submit.current({ startedInDraft: target, delivery: options?.delivery, compressedClip: { id, isCurrent, onInvalidate } });
-        }, text);
+        }, text, modeSignal);
     }
     return true;
 }

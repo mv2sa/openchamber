@@ -2897,12 +2897,13 @@ but keeps the agent picker (`ModelControls` with `agentOnly`), because every
 lane starts on that agent, and the ordinary send button
 (`ComposerActionButtons` with a `sendLabel` naming the run count), disabled
 below two runs or while launching. Enter and the send button launch instead of
-sending. Launching goes through `useMultiRunStore.createMultiRun`, clears the
-draft text and attachments, and opens the run overview. Attachments go to every
-variant; prompt text is sent as typed, the way the old launcher sent it. An
+sending. After `useMultiRunStore.createMultiRun` succeeds, remove only the
+submitted attachments from the launch draft. Clear the text and open the run
+overview only while the same draft, mode, variants and text remain on screen.
+Attachments go to every variant. Each variant sends the prompt as typed. An
 armed goal button makes each lane a goal of its own, with its variant's prompt
-as the objective and the default token budget per lane; a launch that created
-sessions disarms the button.
+as the objective and the default token budget per lane. Opening the run
+overview after a successful launch disarms that draft's button.
 
 ## Chat quote highlights
 

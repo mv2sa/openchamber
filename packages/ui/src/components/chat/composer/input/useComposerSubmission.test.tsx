@@ -13,6 +13,7 @@ import { installHookTestDom } from '@/components/session/sidebar/test-utils/test
 import { useConnectionRecoveryStore } from '@/components/connection/connectionRecovery';
 import { I18nProvider } from '@/lib/i18n';
 import { getChatDraftIdentityKey } from '@/lib/chatDraftPersistence';
+import { createContextPart } from '@/lib/messages/contextParts';
 import { opencodeClient } from '@/lib/opencode/client';
 import type { PermissionRequest, Session } from '@/lib/opencode/model';
 import { useAuthSessionStore } from '@/lib/runtime-auth-expiry';
@@ -20,6 +21,7 @@ import { getRuntimeKey } from '@/lib/runtime-switch';
 import type { QueuedMessage } from '@/stores/messageQueueStore';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
+import { useUIStore } from '@/stores/useUIStore';
 import { useDraftAttachedFiles, useInputStore } from '@/sync/input-store';
 import { attachmentsCitedIn } from '@/lib/attachmentIdentity';
 import type { DownscaleReply } from '@/lib/video/downscale';
@@ -27,17 +29,19 @@ import { toast } from '@/components/ui';
 import type { SpaceTarget } from '@/lib/spaces/space-model-offer';
 import type { SpaceEntry } from '@/lib/spaces/spaces-api';
 import { useSpacesStore } from '@/lib/spaces/spaces-store';
+import * as spaceRepair from '@/lib/spaces/space-repair';
 import { useSessionUIStore, type NewSessionDraftState } from '@/sync/session-ui-store';
 import { NEW_CHAT_DRAFT_DIRECTORY } from './composerDraftIdentity';
 import { ChildStoreManager } from '@/sync/child-store';
 import { setActionRefs } from '@/sync/session-actions';
 import { setSyncRefs } from '@/sync/sync-refs';
+import { discardFrameStage, frameStage, rememberFrameStage } from '@/sync/staged-video';
 import type { ComposerReference } from '../composerReferences';
 import { sharedPageChipFor } from '../../sharePages/received/addReceivedPageToChat';
 import { createComposerText } from '../state/composerText';
 import { useParallelComposer } from '../parallel/useParallelComposer';
 import { useMultiRunStore } from '@/stores/useMultiRunStore';
-import { narrationFixture } from './videoNarration.test-utils';
+import { narrationFixture, reviewedNarrationFixture } from './videoNarration.test-utils';
 import { beginPreparation, type ComposerSendHandlers } from './composerSendHandlers';
 import { offerComposerVideo, useComposerFileIntake } from './useComposerFileIntake';
 import { useComposerVideoOffer } from '@/hooks/useComposerVideoOffer';
@@ -84,6 +88,22 @@ const isToastAction = (value: Action | React.ReactNode | undefined): value is Ac
     Boolean(value && value instanceof Object && 'label' in value && 'onClick' in value)
 );
 
+const startAndSend = (action: Action | React.ReactNode | undefined) => {
+    if (!isToastAction(action)) throw new Error('no Start and Send action');
+    act(() => {
+        useSpacesStore.getState().noteAction(SPACE_ID, { kind: 'running', action: 'start' });
+        // SAFETY: the Start and Send handler reads nothing from the event.
+        action.onClick(new Event('click') as never);
+    });
+};
+
+const stoppedSpace = (): SpaceEntry => ({
+    id: SPACE_ID, name: 'Space', placeId: 'docker', machine: null, projectDirectory: DIR,
+    projectFolder: { path: DIR, found: true }, directory: `/spaces/${SPACE_ID}/app`, state: 'exited', stoppedIdle: false,
+    step: null, failure: null, network: { mode: 'allowlist', domains: [] }, grants: [], access: 'unknown',
+    needsAccess: [], accessFailures: [], damage: null, setup: null,
+});
+
 type SentCall = {
     content: string;
     delivery?: 'steer';
@@ -111,6 +131,9 @@ const sendHandlers: ComposerSendHandlers = {
 };
 
 type ProbeProps = {
+    sendMessage?: ReturnType<typeof useSessionUIStore.getState>['sendMessage'];
+    mentionRead?: Promise<void>;
+    takeWait?: Promise<void>;
     references?: ComposerReference[];
     reveal?: React.Dispatch<React.SetStateAction<string | null>>;
     text: string;
@@ -127,6 +150,9 @@ type ProbeProps = {
 };
 
 function Probe({
+    sendMessage,
+    mentionRead,
+    takeWait,
     references = [],
     reveal,
     text,
@@ -149,7 +175,7 @@ function Probe({
         draftOpen: uploadTarget === 'parallel',
         draftProjectId: null,
         text: composerText,
-        setMessage: () => {},
+        setMessage: (value) => liveText.set(value),
     });
     parallelComposer = parallel;
     const runtimeKey = getRuntimeKey();
@@ -193,7 +219,7 @@ function Probe({
         editorState: { composerRef },
         column: { openTimelineDialog: () => {} },
         sending: {
-            sendMessage: async (content, _providerID, _modelID, _agent, attachments, _agentMention, _additionalParts, _variant, _inputMode, options) => {
+            sendMessage: sendMessage ?? (async (content, _providerID, _modelID, _agent, attachments, _agentMention, _additionalParts, _variant, _inputMode, options) => {
                 const sent: SentCall = {
                     content,
                     delivery: options?.delivery,
@@ -203,7 +229,7 @@ function Probe({
                     sent.files = attachments.map((file) => file.filename);
                 }
                 sentCalls.push(sent);
-            },
+            }),
         },
         inlineContext: {
             isMobileCommentOpen: () => false,
@@ -256,7 +282,7 @@ function Probe({
             consumePendingSyntheticParts: () => null,
             isPromotedBtwSession: false,
             projectActionsRef: { current: null },
-            clearAttachedFiles: () => {},
+            clearAttachedFiles: useInputStore.getState().clearAttachedFiles,
             btwComposerSessionId: null,
             sessionFolder: { tracked: false, missing: false, confirmed: false, recheck: () => {}, markMissing: () => {}, clearSendMark: () => {} },
             spaceTarget,
@@ -266,6 +292,7 @@ function Probe({
         queueState: {
             messageQueueTarget: target.sessionId ? { ...target, sessionId: target.sessionId } : null,
             takeForSend: async (_target, messageId) => {
+                if (takeWait) await takeWait;
                 const taken = queuedMessages.filter((message) => !takenRows.has(message.id) && (!messageId || message.id === messageId));
                 for (const message of taken) takenRows.add(message.id);
                 return taken;
@@ -313,7 +340,10 @@ function Probe({
         mobileShell: { mobileShell: { holdSend: () => {} } },
         props: {},
         mentionAttachments: {
-            prepareReadOnSendMentions: async () => ({ status: 'ready', prepared: new Map() }),
+            prepareReadOnSendMentions: async () => {
+                if (mentionRead) await mentionRead;
+                return { status: 'ready', prepared: new Map() };
+            },
             mentionableAgents: () => [],
             extractInlineFileMentions: (value) => ({ sanitizedText: value, attachments: [] }),
             sanitizeAttachmentsForSend: (attachments) => [...(attachments ?? [])],
@@ -435,6 +465,36 @@ test('editing while uploading an untranscribed video stops the next write and ke
         expect(liveText.get()).toBe('new caption');
         expect(useInputStore.getState().attachedFiles).toEqual(f.clips);
     } finally { act(() => f.restore()); }
+});
+
+for (const uploadTarget of ['send', 'parallel'] as const) test(`switching to shell during ${uploadTarget} narration stops before any audio or file transfer`, async () => {
+    const f = narrationFixture(getChatDraftIdentityKey({ runtimeKey: getRuntimeKey(), directory: DIR, sessionId: PARENT_ID }));
+    const projects = useProjectsStore.getState();
+    const launch = spyOn(useMultiRunStore.getState(), 'createMultiRun').mockResolvedValue(null);
+    const gate = deferred<void>();
+    const props: ProbeProps = { text: 'Watch [clip.mp4]', sessionPhase: 'idle', uploadTarget };
+    try {
+        useProjectsStore.setState({ projects: [{ id: 'project', path: DIR }], activeProjectId: 'project' });
+        useConfigStore.setState({ currentProviderId: 'prov', currentModelId: 'mod' });
+        f.select();
+        f.start.mockImplementationOnce(async () => { await gate.promise; return { ackSeq: -1 }; });
+        renderProbe(props);
+        if (uploadTarget === 'parallel') {
+            act(() => parallelComposer.enter());
+            act(() => parallelComposer.addModel({ providerID: 'other', modelID: 'second' }));
+        }
+        let pending!: Promise<void>;
+        await act(async () => { pending = submission.handleSubmit(); });
+        expect(f.start).toHaveBeenCalledTimes(1);
+        renderProbe({ ...props, inputMode: 'shell' });
+        await act(async () => { gate.resolve(); await pending; });
+        expect(f.audio).not.toHaveBeenCalled();
+        expect(f.cancel).toHaveBeenCalledTimes(1);
+        expect(f.write).not.toHaveBeenCalled();
+        expect(launch).not.toHaveBeenCalled();
+        expect(sentCalls).toEqual([]);
+        expect(liveText.get()).toBe(props.text);
+    } finally { launch.mockRestore(); act(() => { f.restore(); useProjectsStore.setState(projects, true); }); }
 });
 
 test('editing a caption during narration cancels ordinary Send and preserves the new draft', async () => {
@@ -572,6 +632,21 @@ describe('Send during video compression', () => {
         expect(writes).toEqual([DIR]);
         expect(sentCalls).toHaveLength(1);
         expect(sentCalls[0].files).toEqual(['clip.mp4']);
+    });
+    test('a compression send does not resume after leaving and re-entering prompt mode', async () => {
+        await compress();
+        await send();
+        renderProbe({ ...props, inputMode: 'shell' });
+        expect(clip?.stage).toBe('compressing');
+        renderProbe(props);
+        await complete();
+        expect(writes).toEqual([]);
+        expect(sentCalls).toEqual([]);
+        expect(liveText.get()).toContain('[clip.mp4]');
+        expect(useInputStore.getState().attachedFiles[0].saveOnSend).toBe(true);
+        await send();
+        expect(sentCalls).toHaveLength(1);
+        expect(writes).toEqual([DIR]);
     });
     test('Compress alone and an external preset leave the clip on the device', async () => {
         await compress();
@@ -932,6 +1007,85 @@ describe('useComposerSubmission overlapping send (#8939)', () => {
         sendConfig: { providerID: 'prov', modelID: 'mod', agent: 'build' },
     });
 
+    for (const kind of ['text', 'attachment', 'comment', 'combined'] as const) test(`a queued ${kind} row stays a prompt beside a live shell draft`, async () => {
+        const fixture = narrationFixture(getChatDraftIdentityKey({ runtimeKey: getRuntimeKey(), directory: DIR, sessionId: PARENT_ID }));
+        const row = queuedRow('q_1');
+        const quote = createContextPart({ kind: 'file-quote', fileLabel: 'sample.ts', quote: 'let x = 1', text: 'Why?' });
+        row.content = row.text = kind === 'text' || kind === 'combined' ? 'review this prompt' : '';
+        if (kind === 'attachment' || kind === 'combined') row.attachments = [{
+            id: 'row-note', filename: 'note.txt', size: 4, source: 'local', mimeType: 'text/plain',
+            file: new File(['note'], 'note.txt'), dataUrl: 'data:text/plain;base64,bm90ZQ==',
+        }];
+        if (kind === 'comment' || kind === 'combined') row.context = [{ kind: 'context', ...quote }];
+        const calls: Array<Parameters<NonNullable<ProbeProps['sendMessage']>>> = [];
+        const live = 'keep [clip.mp4] in shell';
+        try {
+            renderProbe({ inputMode: 'shell', sessionPhase: 'idle', text: live, queuedMessages: [row], uploadTarget: 'video',
+                sendMessage: async (...args) => { calls.push(args); } });
+            await act(async () => { await submission.handleSubmit({ queuedOnly: true, queuedMessageId: row.id }); });
+            expect(takenRows.has(row.id)).toBe(true);
+            expect(calls).toHaveLength(1);
+            const [content, provider, model, agent, attachments, , parts, , mode, options] = calls[0];
+            expect([mode, content, provider, model, agent, options?.target?.sessionId]).toEqual(['normal', row.text, 'prov', 'mod', 'build', PARENT_ID]);
+            expect(attachments).toEqual(row.attachments ?? []);
+            expect(parts).toEqual(row.context ? [{ text: quote.text, metadata: quote.metadata, synthetic: true }] : undefined);
+            expect(liveText.get()).toBe(live);
+            expect(useInputStore.getState().attachedFiles).toEqual(fixture.clips);
+            expect(fixture.write).not.toHaveBeenCalled();
+        } finally { act(() => fixture.restore()); }
+    });
+
+    test('a mode switch during a queued take still sends the captured prompt once', async () => {
+        const wait = deferred<void>();
+        const row = queuedRow('queued-in-flight');
+        const modes: Array<string | undefined> = [];
+        const props: ProbeProps = { text: 'live', sessionPhase: 'idle', queuedMessages: [row], takeWait: wait.promise,
+            sendMessage: async (...args) => { modes.push(args[8]); } };
+        renderProbe({ ...props, inputMode: 'shell' });
+        let pending!: Promise<void>;
+        await act(async () => { pending = submission.handleSubmit({ queuedOnly: true, queuedMessageId: row.id }); });
+        renderProbe({ ...props, inputMode: 'normal' });
+        await act(async () => { wait.resolve(); await pending; });
+        expect(modes).toEqual(['normal']);
+        expect(liveText.get()).toBe('live');
+    });
+
+    test('switching to shell during a held-file save cancels Send and keeps the saved file for a deliberate retry', async () => {
+        const fixture = narrationFixture(getChatDraftIdentityKey({ runtimeKey: getRuntimeKey(), directory: DIR, sessionId: PARENT_ID }));
+        const gate = deferred<void>();
+        const probe = spyOn(metadata, 'probeVideoMetadata').mockResolvedValue({ sizeBytes: 4 });
+        const props: ProbeProps = { text: 'watch [clip.mp4]', sessionPhase: 'idle', uploadTarget: 'video' };
+        try {
+            fixture.write.mockImplementationOnce(async () => { await gate.promise; return [{ filename: 'clip.mp4', path: '/saved/clip.mp4' }]; });
+            renderProbe(props);
+            let pending!: Promise<void>;
+            await act(async () => { pending = submission.handleSubmit(); });
+            expect(fixture.write).toHaveBeenCalledTimes(1);
+            renderProbe({ ...props, inputMode: 'shell' });
+            await act(async () => { gate.resolve(); await pending; });
+            expect(sentCalls).toEqual([]);
+            expect(queuedDrafts).toEqual([]);
+            expect(liveText.get()).toBe(props.text);
+            expect(useInputStore.getState().attachedFiles[0].agentPath).toBe('/saved/clip.mp4');
+            renderProbe(props);
+            await act(async () => { await submission.handleSubmit(); });
+            expect(sentCalls.map(call => call.files)).toEqual([['clip.mp4']]);
+            expect(fixture.write).toHaveBeenCalledTimes(1);
+        } finally { probe.mockRestore(); act(() => fixture.restore()); }
+    });
+
+    test('a delayed mention read cannot send after entering shell mode', async () => {
+        const wait = deferred<void>();
+        const props: ProbeProps = { text: 'review @file.png', sessionPhase: 'idle', mentionRead: wait.promise };
+        renderProbe(props);
+        let pending!: Promise<void>;
+        await act(async () => { pending = submission.handleSubmit(); });
+        renderProbe({ ...props, inputMode: 'shell' });
+        await act(async () => { wait.resolve(); await pending; });
+        expect(sentCalls).toEqual([]);
+        expect(liveText.get()).toBe(props.text);
+    });
+
     beforeEach(() => {
         childStores.ensureChild(DIR, { bootstrap: false }).setState({
             session: [makeSession(PARENT_ID), makeSession(OTHER_ID)],
@@ -950,6 +1104,74 @@ describe('useComposerSubmission overlapping send (#8939)', () => {
                 expect(f.write).not.toHaveBeenCalled();
                 expect(f.workers).toHaveLength(0);
             } finally { error.mockRestore(); f.restore(); }
+        });
+    }
+
+    for (const draft of [undefined, { draftId: 366, open: true, target: 'project' as const, directoryOverride: DIR, parentID: null }]) {
+        test(`clearing a shell command releases a reviewed clip in ${draft ? 'a draft' : 'an existing session'}`, async () => {
+            const sessionId = draft ? null : PARENT_ID;
+            const fixture = narrationFixture(getChatDraftIdentityKey({ runtimeKey: getRuntimeKey(), directory: DIR, sessionId }));
+            const [clip] = fixture.clips;
+            const requests: string[] = [];
+            const fetch = globalThis.fetch;
+            try {
+                rememberFrameStage(clip, { current: () => true, runtimeId: 'fixture', host: 'fixture' }, {
+                    draftId: 'draft', clipId: clip.id, directory: DIR, sessionId, stageId: 'temporary',
+                }, draft?.draftId ?? null, Date.now() + 60000);
+                globalThis.fetch = async url => {
+                    if (!String(url).includes('/api/video-frames/')) throw new Error('network disabled');
+                    requests.push(String(url).split('/').at(-1) ?? '');
+                    return Response.json({ ok: true });
+                };
+                const text = 'echo [clip.mp4]';
+                renderProbe({ draft, inputMode: 'shell', text, sessionPhase: 'idle', uploadTarget: 'video' });
+                await act(async () => { await submission.handleSubmit(); });
+                expect(sentCalls.map(call => call.content)).toEqual([text]);
+                expect(useInputStore.getState().attachedFiles).toEqual([]);
+                expect(requests).toEqual(['release']);
+                expect(frameStage(clip)).toBe('expired');
+                expect(fixture.write).not.toHaveBeenCalled();
+            } finally {
+                globalThis.fetch = fetch;
+                discardFrameStage(clip);
+                act(() => fixture.restore());
+            }
+        });
+    }
+
+    for (const command of ['Watch', '/debug']) for (const clear of [false, true]) {
+        test(`rejected ${command} restores the transcript and ${clear ? 'clear' : 'pin'} on retry`, async () => {
+            const identity = { runtimeKey: getRuntimeKey(), directory: DIR, sessionId: PARENT_ID };
+            const fixture = reviewedNarrationFixture(identity, clear);
+            const attempts: Array<Parameters<NonNullable<ProbeProps['sendMessage']>>[4]> = [];
+            const sent = async () => act(async () => { await submission.handleSubmit(); });
+            try {
+                const props: ProbeProps = { sessionPhase: 'idle', uploadTarget: 'video', text: `${command} [clip.mp4]`,
+                    sendMessage: async (_text, _provider, _model, _agent, files) => {
+                        attempts.push(files);
+                        if (attempts.length === 1) throw new Error('prompt rejected');
+                    } };
+                renderProbe(props);
+                await sent();
+                const restored = useInputStore.getState().getAttachedFiles(identity);
+                expect(attempts).toHaveLength(1);
+                expect(restored.map(file => file.sourceDocumentId)).toEqual([fixture.clip.id, fixture.clip.id]);
+                expect(restored[0].file).toBe(fixture.clip.file);
+                expect(restored[0].saveOnSend).toBe(true);
+                expect(restored[0].videoFrames?.frames).toEqual(clear ? undefined : [fixture.frame]);
+                expect(restored[0].videoFrameState).toBe(clear ? 'cleared' : undefined);
+                act(() => liveText.set(props.text));
+                await sent();
+                expect(attempts).toHaveLength(2);
+                for (const files of attempts) {
+                    expect(files?.map(file => file.filename)).toEqual(['clip.mp4', 'clip.mp4.transcript.txt']);
+                    expect(files?.[0].videoFrames?.frames).toEqual(clear ? undefined : [fixture.frame]);
+                    expect(files?.[1].dataUrl).toBe(restored[1].dataUrl);
+                }
+                expect(fixture.start).toHaveBeenCalledTimes(1);
+                expect(fixture.commits).toHaveLength(1);
+                expect(fixture.write).not.toHaveBeenCalled();
+            } finally { act(() => fixture.restore()); }
         });
     }
 
@@ -974,8 +1196,10 @@ describe('useComposerSubmission overlapping send (#8939)', () => {
                 if (uploadTarget === 'parallel') {
                     const params = launch.mock.calls[0][0];
                     expect(params.groups?.[0].models).toHaveLength(2);
-                    expect(params.files?.map((file) => file.filename)).toEqual(inputMode === 'normal'
-                        ? ['/repo/clip.mp4', 'clip.mp4.transcript.txt'] : ['/repo/clip.mp4']);
+                    if (inputMode === 'shell') {
+                        expect(f.write).not.toHaveBeenCalled();
+                        expect(params.files).toBeUndefined();
+                    } else expect(params.files?.map((file) => file.filename)).toEqual(['/repo/clip.mp4', 'clip.mp4.transcript.txt']);
                 } else {
                     expect(sentCalls[0].files).toEqual(['clip.mp4', 'clip.mp4.transcript.txt']);
                 }
@@ -983,6 +1207,82 @@ describe('useComposerSubmission overlapping send (#8939)', () => {
                 launch.mockRestore();
                 error.mockRestore();
                 f.restore();
+                useProjectsStore.setState(projects, true);
+            }
+        });
+    }
+
+    for (const change of ['session', 'failure after switch', 'text', 'attachment', 'retry', 'shell', 'new variant']) {
+        test(`parallel completion respects the submitted draft and later edits: ${change}`, async () => {
+            const owner = { runtimeKey: getRuntimeKey(), directory: DIR, sessionId: PARENT_ID };
+            const f = narrationFixture(getChatDraftIdentityKey(owner));
+            const projects = useProjectsStore.getState();
+            const probe = spyOn(metadata, 'probeVideoMetadata').mockResolvedValue({ sizeBytes: 4, duration: 1 });
+            const overview = spyOn(useUIStore.getState(), 'setRunOverviewKey').mockImplementation(() => {});
+            const started = deferred<void>();
+            const release = deferred<void>();
+            const result = { groupSlug: 'test', groupKey: 'test', sessionIds: ['one', 'two'], firstSessionId: 'one', failedCount: 0 };
+            const launch = spyOn(useMultiRunStore.getState(), 'createMultiRun').mockImplementationOnce(async () => {
+                started.resolve();
+                await release.promise;
+                return change === 'retry' || change === 'failure after switch' ? null : result;
+            }).mockResolvedValue(result);
+            const error = spyOn(toast, 'error').mockReturnValue('failed');
+            const later = { ...f.clips[0], id: 'later', filename: 'later.mp4', file: new File(['new'], 'later.mp4', { type: 'video/mp4' }) };
+            const other = { ...owner, sessionId: OTHER_ID };
+            const switched = change === 'session' || change === 'failure after switch';
+            const text = 'Watch [clip.mp4]';
+            const props = { text, sessionPhase: 'idle', uploadTarget: 'parallel' } as const;
+            try {
+                useProjectsStore.setState({ projects: [{ id: 'project', path: DIR }], activeProjectId: 'project' });
+                useConfigStore.setState({ currentProviderId: 'prov', currentModelId: 'mod' });
+                renderProbe(props);
+                act(() => parallelComposer.enter());
+                act(() => parallelComposer.addModel({ providerID: 'other', modelID: 'second' }));
+                let sending!: Promise<void>;
+                await act(async () => {
+                    sending = submission.handleSubmit();
+                    await started.promise;
+                });
+                expect(launch.mock.calls[0][0].files?.map(file => file.filename)).toEqual(['/repo/clip.mp4']);
+                const input = useInputStore.getState();
+                if (switched) {
+                    act(() => input.selectAttachmentDraft(other));
+                    renderProbe({ ...props, sessionId: OTHER_ID });
+                }
+                if (change === 'shell') renderProbe({ ...props, inputMode: 'shell', text: 'pwd' });
+                if (change === 'text') liveText.set('edited prompt');
+                if (change === 'new variant') act(() => parallelComposer.addVariant());
+                const target = switched ? other : owner;
+                if (switched || change === 'attachment') {
+                    rememberFrameStage(later, { current: () => true, host: 'test', runtimeId: 'test' }, {
+                        draftId: 'draft', stageId: 'stage', clipId: later.id, directory: DIR, sessionId: target.sessionId,
+                    }, null, Date.now() + 60000);
+                    act(() => input.restoreAttachedFiles([later], target));
+                }
+                await act(async () => { release.resolve(); await sending; });
+                if (change === 'retry') {
+                    expect(liveText.get()).toBe(text);
+                    expect(input.getAttachedFiles(owner)).toHaveLength(1);
+                    expect(parallelComposer.isLaunching).toBe(false);
+                    await act(async () => { await submission.handleSubmit(); });
+                    expect(launch).toHaveBeenCalledTimes(2);
+                    expect(f.write).toHaveBeenCalledTimes(1);
+                }
+                if (switched || change === 'attachment') {
+                    expect(input.getAttachedFiles(target)).toEqual([later]);
+                    expect(frameStage(later)).toMatchObject({ confirmed: target.sessionId });
+                }
+                if (change === 'failure after switch') expect(input.getAttachedFiles(owner)[0].serverPath).toBe('/repo/clip.mp4');
+                else expect(input.getAttachedFiles(owner)).toEqual(change === 'attachment' ? [later] : []);
+                const unchanged = change === 'retry' || change === 'attachment';
+                expect(overview).toHaveBeenCalledTimes(unchanged ? 1 : 0);
+                if (change === 'new variant') expect(parallelComposer.state?.active).toBe(1);
+                expect(liveText.get()).toBe(unchanged ? '' : change === 'text' ? 'edited prompt' : change === 'shell' ? 'pwd' : text);
+            } finally {
+                discardFrameStage(later);
+                overview.mockRestore(); probe.mockRestore(); launch.mockRestore(); error.mockRestore();
+                act(() => f.restore());
                 useProjectsStore.setState(projects, true);
             }
         });
@@ -1081,6 +1381,18 @@ describe('useComposerSubmission overlapping send (#8939)', () => {
         expect(sentCalls).toEqual([{ content: 'see photo', delivery: undefined, sessionId: PARENT_ID, files: ['photo.png'] }]);
     });
 
+    test('leaving and returning during intake cannot submit a replacement shell command', async () => {
+        const intake = deferred<boolean>();
+        renderProbe({ text: 'first', inputMode: 'shell', sessionPhase: 'idle', waitForPendingAttachments: () => intake.promise });
+        let pending!: Promise<void>;
+        await act(async () => { pending = submission.handleSubmit(); });
+        renderProbe({ text: 'second', inputMode: 'shell', sessionPhase: 'idle', sessionId: OTHER_ID });
+        renderProbe({ text: 'replacement', inputMode: 'shell', sessionPhase: 'idle' });
+        await act(async () => { intake.resolve(true); await pending; });
+        expect(sentCalls).toEqual([]);
+        expect(liveText.get()).toBe('replacement');
+    });
+
     test('opening another session during intake does not send that draft (#8013)', async () => {
         const intake = deferred<boolean>();
         renderProbe({ text: 'photo caption', sessionPhase: 'idle', waitForPendingAttachments: () => intake.promise });
@@ -1151,14 +1463,65 @@ describe('useComposerSubmission overlapping send (#8939)', () => {
         expect(liveText.get()).toBe('starter two');
     });
 
+    test('a new Chat using the same attachment slot cannot inherit a waiting Send', async () => {
+        const intake = deferred<boolean>();
+        const draft: NewSessionDraftState = { draftId: 80, open: true, target: 'chat', parentID: null, directoryOverride: null };
+        renderProbe({ text: 'old chat', sessionPhase: 'idle', draft, waitForPendingAttachments: () => intake.promise });
+        let pending!: Promise<void>;
+        await act(async () => { pending = submission.handleSubmit(); });
+        renderProbe({ text: 'new chat', sessionPhase: 'idle', draft: { ...draft, draftId: 81 } });
+        await act(async () => { intake.resolve(true); await pending; });
+        expect(sentCalls).toEqual([]);
+        expect(liveText.get()).toBe('new chat');
+    });
+
+    for (const startMode of ['normal', 'shell'] as const) for (const timing of ['before click', 'while starting', 'switch back', 'unchanged', 'new text', 'new target']) {
+        test(`Start and Send from ${startMode} mode: ${timing}`, async () => {
+            const space = stoppedSpace();
+            const identity = { runtimeKey: getRuntimeKey(), directory: DIR, sessionId: PARENT_ID };
+            const fixture = narrationFixture(getChatDraftIdentityKey(identity));
+            const probe = spyOn(metadata, 'probeVideoMetadata').mockResolvedValue({ sizeBytes: 4 });
+            const errorToast = spyOn(toast, 'error').mockReturnValue('toast');
+            const start = spyOn(spaceRepair, 'runSpaceAction').mockResolvedValue(undefined);
+            try {
+                useSpacesStore.setState({ journey: new Map([[SPACE_ID, space]]) });
+                const calls: Array<Parameters<NonNullable<ProbeProps['sendMessage']>>> = [];
+                const props: ProbeProps = { text: 'keep [clip.mp4]', inputMode: startMode, uploadTarget: 'video', sessionPhase: 'idle',
+                    sendMessage: async (...args) => { calls.push(args); },
+                    spaceTarget: { requestId: null, directory: space.directory } };
+                const changeMode = () => renderProbe({ ...props, inputMode: startMode === 'normal' ? 'shell' : 'normal' });
+                renderProbe(props);
+                await act(async () => { await submission.handleSubmit(); });
+                expect(fixture.write).not.toHaveBeenCalled();
+                if (timing === 'before click') changeMode();
+                startAndSend(errorToast.mock.calls[0]?.[1]?.action);
+                if (timing === 'while starting' || timing === 'switch back') changeMode();
+                if (timing === 'switch back') renderProbe(props);
+                if (timing === 'new text') liveText.set('do not submit this');
+                if (timing === 'new target') renderProbe({ ...props, spaceTarget: null });
+                await act(async () => {
+                    useSpacesStore.setState({ journey: new Map<string, SpaceEntry>([[SPACE_ID, { ...space, state: 'running' }]]) });
+                    useSpacesStore.getState().noteAction(SPACE_ID, null);
+                });
+                expect(queuedDrafts).toEqual([]);
+                expect(start).toHaveBeenCalledTimes(timing === 'before click' ? 0 : 1);
+                if (timing === 'unchanged') {
+                    expect(calls.map(args => [args[0], args[8]])).toEqual([[props.text, startMode]]);
+                    expect(fixture.write).toHaveBeenCalledTimes(startMode === 'normal' ? 1 : 0);
+                    expect(calls[0][4]?.map(file => file.filename)).toEqual(startMode === 'normal' ? ['clip.mp4'] : []);
+                } else {
+                    expect(calls).toEqual([]);
+                    expect(liveText.get()).toBe(timing === 'new text' ? 'do not submit this' : props.text);
+                    expect(fixture.write).not.toHaveBeenCalled();
+                    expect(useInputStore.getState().attachedFiles).toEqual(fixture.clips);
+                }
+            } finally { start.mockRestore(); errorToast.mockRestore(); probe.mockRestore(); act(() => fixture.restore()); }
+        });
+    }
+
     test('a Start and Send that becomes ready during intake keeps its text beside what was typed', async () => {
-        const directory = `/spaces/${SPACE_ID}/app`;
-        const space: SpaceEntry = {
-            id: SPACE_ID, name: 'Space', placeId: 'docker', machine: null, projectDirectory: DIR,
-            projectFolder: { path: DIR, found: true }, directory, state: 'exited', stoppedIdle: false,
-            step: null, failure: null, network: { mode: 'allowlist', domains: [] }, grants: [], access: 'unknown',
-            needsAccess: [], accessFailures: [], damage: null, setup: null,
-        };
+        const space = stoppedSpace();
+        const directory = space.directory;
         const errorToast = spyOn(toast, 'error').mockImplementation(() => 'toast');
         try {
             useSpacesStore.setState({ journey: new Map([[SPACE_ID, space]]) });
@@ -1166,13 +1529,7 @@ describe('useComposerSubmission overlapping send (#8939)', () => {
             renderProbe(shown);
             await act(async () => { await submission.handleSubmit({ presetText: 'held starter' }); });
 
-            const action = errorToast.mock.calls[0]?.[1]?.action;
-            if (!isToastAction(action)) throw new Error('no Start and Send action');
-            act(() => {
-                useSpacesStore.getState().noteAction(SPACE_ID, { kind: 'running', action: 'start' });
-                // SAFETY: the Start and Send handler reads nothing from the event.
-                action.onClick(new Event('click') as never);
-            });
+            startAndSend(errorToast.mock.calls[0]?.[1]?.action);
 
             const intake = deferred<boolean>();
             renderProbe({ ...shown, text: 'typed since', waitForPendingAttachments: () => intake.promise });

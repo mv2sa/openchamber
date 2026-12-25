@@ -9,6 +9,7 @@ Pairing v2 is implemented by `packages/web/server/lib/client-auth/pairing.js`. I
 
 ## Entrypoints and structure
 - `packages/web/server/lib/ui-auth/ui-auth.ts`: UI auth controller runtime, cookie/session issuance, rate limiting, and auth route handlers.
+- `packages/web/server/lib/ui-auth/session-jwt.ts`: signs each UI session with its own JWT ID and the controller's session lifetime.
 - `packages/web/server/lib/ui-auth/login-rate-limit.ts`: the shared password and passkey attempt budget (`admitLoginAttempt`, `recordFailedAttempt`, `clearRateLimit`).
 - `packages/web/server/lib/ui-auth/account-login.ts`: `GET /auth/account/start` and `GET /auth/account/callback`, sign-in with the OpenChamber account the server itself is signed in to (*Account sign-in*, below). Registered by `server-frame/bootstrap-runtime.ts` when an `AccountLogin` (`openchamber-account/server.ts`) is wired.
 - `packages/web/server/lib/ui-auth/account-browser.ts`: the browser step of account sign-in under `/auth/account/browser` (*Account sign-in*, below): the browser's keys, its enrolment and the signed challenge that issues the session.
@@ -86,6 +87,8 @@ A request that carries the relay proof (`hasRelayProvenance`, `relay/provenance.
 No password means "everyone who can reach this machine's ports is trusted", which is a statement about the local network. The relay reaches the machine from anywhere, so its trust has to come from the device's own client token, the credential every relay client already sends.
 
 ## Session cookie scoping
+Each new UI session carries a random JWT ID. Two sign-ins with the same claims in the same second must have distinct identities for operations bound to a single session, including private video uploads. Previously issued cookies remain valid until their usual expiration.
+
 Browsers key a cookie jar on the host only, never the port (RFC 6265). Two OpenChamber instances reached through the same hostname on different ports therefore shared a single `oc_ui_session` cookie. Logging into the second overwrote the first instance's session cookie (issue #2377). This affects LAN and loopback hosts alike.
 
 `sessionCookieNameForRequest(req, base)` folds the request `Host` port into the cookie name: `oc_ui_session_<port>` when the host carries an explicit port (including a port from `x-forwarded-host`), or the bare `oc_ui_session` when it does not. `localhost:3000` and `localhost:3001` use separate names, just like two ports on one LAN address. Password and browser passkey login both call `issueSession` and receive this cookie. Session validation, clearing, and notification identity extraction use the same resolver; identity extraction does not provide a CSRF token. Bearer-token validation is unchanged.

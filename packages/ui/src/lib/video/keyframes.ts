@@ -3,7 +3,7 @@ import { afterDelay } from '@/lib/timing/afterDelay';
 export const FRAME_LIMIT = 16;
 const FRAME_GAP_MS = 100;
 export type FrameCount = 'auto' | 'pins' | number;
-export type Frame = { ms: number; pinned: boolean; url: string; inlineImage?: Blob };
+export type Frame = { ms: number; requestedMs?: number; pinned: boolean; url: string; inlineImage?: Blob };
 export type FrameSelection = { count: FrameCount; frames: Frame[] };
 
 export function frameTime(ms: number) {
@@ -21,7 +21,7 @@ export function pinnedFrameAt(frames: Frame[], ms: number): Frame | undefined {
     let closest: Frame | undefined;
     let distance = FRAME_GAP_MS;
     for (const frame of frames) {
-        const gap = Math.abs(frame.ms - ms);
+        const gap = Math.min(Math.abs(frame.ms - ms), Math.abs((frame.requestedMs ?? frame.ms) - ms));
         if (frame.pinned && gap < distance) {
             closest = frame;
             distance = gap;
@@ -67,6 +67,8 @@ export function sampleTimes(duration: number, count: FrameCount, pins: Frame[], 
     return times.sort((a, b) => a - b);
 }
 
+export class UnpaintedVideoFrame extends Error {}
+
 export function captureFrame(video: HTMLVideoElement, ms: number, pinned: boolean): Frame {
     if (video.seeking || video.readyState < 2 || !video.videoWidth || !video.videoHeight) throw new Error('No decoded frame');
     const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
@@ -76,7 +78,15 @@ export function captureFrame(video: HTMLVideoElement, ms: number, pinned: boolea
     const context = canvas.getContext('2d', { willReadFrequently: true });
     if (!context) throw new Error('Canvas unavailable');
     context.drawImage(video, 0, 0, canvas.width, canvas.height);
-    if (!context.getImageData(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 1, 1).data[3]) {
+    const x = Math.floor(canvas.width / 2);
+    const y = Math.floor(canvas.height / 2);
+    if (context.getImageData(x, y, 1, 1).data[3] === 0) {
+        if (!video.mediaKeys && context.fillRect) {
+            context.fillStyle = 'rgb(37, 89, 151)';
+            context.fillRect(x, y, 1, 1);
+            const [r, g, b, a] = context.getImageData(x, y, 1, 1).data;
+            if (r === 37 && g === 89 && b === 151 && a === 255) throw new UnpaintedVideoFrame('Video frame was not painted');
+        }
         throw new Error('Video frame was not painted');
     }
     const url = canvas.toDataURL('image/jpeg', 0.85);
@@ -95,7 +105,7 @@ export function extractFrames(src: string, times: number[], signal: AbortSignal)
             cancelRetry?.();
             cancelTimeout();
             signal.removeEventListener('abort', fail);
-            video.onloadedmetadata = video.onseeked = video.onerror = null;
+            video.onloadedmetadata = video.onseeked = video.onerror = video.onencrypted = null;
             video.removeAttribute('src');
             video.load();
             if (error) reject(error);
@@ -119,7 +129,7 @@ export function extractFrames(src: string, times: number[], signal: AbortSignal)
                 frames.push(captureFrame(video, times[frames.length], false));
                 seek();
             } catch (error) {
-                if (attempt >= 2) return finish(error instanceof Error ? error : new Error('Frame capture failed'));
+                if (attempt >= 2 || error instanceof DOMException) return finish(error instanceof Error ? error : new Error('Frame capture failed'));
                 let waiting = true;
                 const retry = () => {
                     if (!waiting) return;
@@ -138,6 +148,7 @@ export function extractFrames(src: string, times: number[], signal: AbortSignal)
         };
         video.onseeked = () => capture(0);
         video.onerror = fail;
+        video.onencrypted = fail;
         video.src = src;
     });
 }

@@ -19,6 +19,8 @@ import { DraftSendError, useSessionUIStore, type NewSessionDraftState, type Pend
 import { readLastActiveSession } from "./last-session-cache"
 import { setSyncRefs } from "./sync-refs"
 import { useSelectionStore } from "./selection-store"
+import { rememberFrameStage, discardFrameStage, frameStage } from "./staged-video"
+import { narrationFixture } from "@/components/chat/composer/input/videoNarration.test-utils"
 
 // The first message of a new session, sent from the draft. The real stores,
 // loader and send path run; only OpenCode's answers are scripted, and the
@@ -68,6 +70,7 @@ const openDraft = (draftId: number): NewSessionDraftState => ({
 })
 
 const originalClient = {
+  getFilesystemHomeInfo: opencodeClient.getFilesystemHomeInfo,
   createSession: opencodeClient.createSession,
   getSession: opencodeClient.getSession,
   sendMessage: opencodeClient.sendMessage,
@@ -225,6 +228,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  opencodeClient.getFilesystemHomeInfo = originalClient.getFilesystemHomeInfo
   opencodeClient.createSession = originalClient.createSession
   opencodeClient.getSession = originalClient.getSession
   opencodeClient.sendMessage = originalClient.sendMessage
@@ -249,6 +253,60 @@ const startDraftSend = async (draftId: number, content = "hello", inputMode: "no
 }
 
 describe("the first message of a draft", () => {
+  test("an old chat cannot claim the prepared folder of a newer draft", async () => {
+    opencodeClient.getFilesystemHomeInfo = async () => ({ home: "/home", chatsRoot: "/chats" })
+    const stale = { ...openDraft(310), target: "chat" as const, directoryOverride: null }
+    const live = { ...stale, draftId: 311, preparedChatDirectory: "/chats/live" }
+    useSessionUIStore.setState({ newSessionDraft: live, currentSessionId: null, currentSessionDirectory: null })
+    await expect(send("old", "normal", stale)).rejects.toThrow("Chat draft changed")
+    expect(useSessionUIStore.getState().newSessionDraft).toEqual(live)
+    expect(createSessionCalls).toEqual([])
+    expect(sendCalls).toEqual([])
+  })
+
+  for (const target of ["chat", "project"] as const) {
+    test(`${target} video waits for a confirmed session before committing and sending`, async () => {
+      const draft = { ...openDraft(target === "chat" ? 312 : 313), target, directoryOverride: target === "chat" ? null : DIRECTORY,
+        preparedChatDirectory: target === "chat" ? "/chats/prepared" : null }
+      const directory = draft.preparedChatDirectory ?? DIRECTORY
+      const fixture = narrationFixture()
+      const clip = fixture.clips[0]
+      const commits: unknown[] = []
+      const fetch = globalThis.fetch
+      try {
+        opencodeClient.getFilesystemHomeInfo = async () => ({ home: "/home", chatsRoot: "/chats" })
+        useSessionUIStore.setState({ newSessionDraft: draft, currentSessionId: null, currentSessionDirectory: null })
+        rememberFrameStage(clip, { current: () => true, runtimeId: "test", host: "test" },
+          { draftId: "draft", clipId: clip.id, directory, sessionId: null, stageId: "temporary" }, draft.draftId, Date.now() + 60000)
+        globalThis.fetch = async (url, init) => {
+          if (String(url).endsWith("/api/video-frames/commit")) {
+            commits.push(JSON.parse(String(init?.body)))
+            return Response.json({ path: "/temp/clip.mp4" })
+          }
+          if (String(url).endsWith("/api/video-frames/release")) return Response.json({ ok: true })
+          throw new Error("network disabled in tests")
+        }
+        const sending = useSessionUIStore.getState().sendMessage("[clip.mp4]", "provider", "model", "build", [clip], undefined, undefined,
+          undefined, "normal", { draftSnapshot: draft, userInitiated: true })
+        sending.catch(() => undefined)
+        await flush()
+        expect(createSessionCalls.map(call => call.directory)).toEqual([directory])
+        expect(commits).toEqual([])
+        expect(sendCalls).toEqual([])
+        creation.resolve()
+        await sending
+        expect(commits).toHaveLength(1)
+        expect(commits[0]).toMatchObject({ directory, confirmedSessionId: createSessionCalls[0].id })
+        expect(sendCalls).toHaveLength(1)
+        expect(fixture.write).not.toHaveBeenCalled()
+      } finally {
+        discardFrameStage(clip)
+        globalThis.fetch = fetch
+        fixture.restore()
+      }
+    })
+  }
+
   test("shows in the selected session before the server answers, then goes out on the session's own model", async () => {
     const { sending, sessionId } = await startDraftSend(1)
     const state = useSessionUIStore.getState()
@@ -352,6 +410,49 @@ describe("the first message of a draft", () => {
     // As in an existing session, the command's row arrives from the server.
     expect(messagesOf(sessionId)).toEqual([])
   })
+
+  for (const existing of [false, true]) {
+    test(`a shell command in ${existing ? 'an existing' : 'a new'} session ignores staged primary and additional clips`, async () => {
+      const draft = openDraft(365)
+      const id = existing ? 'ses_shell' : null
+      const fixture = narrationFixture(null, ['first.mp4', 'second.mp4'])
+      const converted: string[] = []
+      draft.syntheticParts = [{ text: 'draft context', synthetic: true, attachments: [{
+        ...fixture.clips[0], get dataUrl() { converted.push('draft'); return '' },
+      }] }]
+      const command = 'echo [first.mp4]'
+      const requests: string[] = []
+      const payloads: Array<Parameters<typeof opencodeClient.shellSession>[0]> = []
+      const fetch = globalThis.fetch
+      try {
+        useSessionUIStore.setState({ newSessionDraft: { ...draft, open: !existing }, currentSessionId: id, currentSessionDirectory: existing ? DIRECTORY : null })
+        for (const clip of fixture.clips) rememberFrameStage(clip, { current: () => true, runtimeId: 'fixture', host: 'fixture' },
+          { draftId: 'draft', clipId: clip.id, directory: DIRECTORY, sessionId: id, stageId: clip.id }, existing ? null : draft.draftId, Date.now() + 60000)
+        globalThis.fetch = async url => {
+          if (String(url).includes('/api/video-frames/')) {
+            requests.push(String(url).split('/').at(-1) ?? '')
+            return Response.json({ path: '/temp/clip.mp4', ok: true })
+          }
+          throw new Error('network disabled in tests')
+        }
+        opencodeClient.shellSession = async params => { payloads.push(params); return 'msg_shell' }
+        creation.resolve()
+        await useSessionUIStore.getState().sendMessage(command, 'provider', 'model', 'build', [fixture.clips[0]], undefined,
+          [{ text: 'also ignored', attachments: [fixture.clips[1]] }], undefined, 'shell', id
+            ? { target: { runtimeKey: getRuntimeKey(), sessionId: id, directory: DIRECTORY } } : { draftSnapshot: draft })
+        expect(payloads).toEqual([{ runtimeKey: getRuntimeKey(), sessionId: id ?? createSessionCalls[0].id, directory: DIRECTORY, command }])
+        expect(converted).toEqual([])
+        expect(sendCalls).toEqual([])
+        expect(requests).toEqual([])
+        expect(fixture.write).not.toHaveBeenCalled()
+        for (const clip of fixture.clips) expect(frameStage(clip)).toMatchObject({ confirmed: id })
+      } finally {
+        globalThis.fetch = fetch
+        for (const clip of fixture.clips) discardFrameStage(clip)
+        fixture.restore()
+      }
+    })
+  }
 
   test("a session the server did not create takes the message back and reopens the draft", async () => {
     const { draft, sending, sessionId } = await startDraftSend(4)

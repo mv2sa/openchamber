@@ -20,6 +20,8 @@ import { getChatDraftIdentityKey } from '@/lib/chatDraftPersistence';
 import { AttachmentUploadStrip } from './AttachmentUploadStrip';
 import { VideoNarrationRows } from './VideoNarrationRows';
 import { VideoFrameNotices } from './VideoFrameNotices';
+import { frameTargetFor } from './frameUpload';
+import { useFrameReviewLifetime } from '@/hooks/useAutoVideoFrames';
 import { AttachmentDownscaleRow } from './AttachmentDownscaleRow';
 import { QueuedMessagesStrip } from '../../QueuedMessagesStrip';
 import { AutoReviewStrip } from '../../AutoReviewStrip';
@@ -239,6 +241,10 @@ export function useComposerRows({
     ) : null;
 
     const draftKey = sessionScope.chatDraftIdentity ? getChatDraftIdentityKey(sessionScope.chatDraftIdentity) : null;
+    const reviewDraft = sessionScope.newSessionDraftOpen ? sessionScope.newSessionDraft.draftId : null;
+    const reviewEnabled = inputMode === 'normal' && !sessionScope.isBtwActive && otherVariantText === undefined
+        && attachmentInputs.includes('image') && !attachmentInputs.includes('video');
+    useFrameReviewLifetime(draftKey, reviewDraft, reviewEnabled);
     const { videoOffer } = sendAvailability;
     const composerTopRows = (
         <>
@@ -250,6 +256,10 @@ export function useComposerRows({
             {videoOffer && <AttachmentDownscaleRow offer={videoOffer} isMobile={isMobile} radius={preferences.chatInputRadius} />}
             {inputMode === 'normal' && sessionScope.attachedFiles.length > 0 && <>
                 <VideoFrameNotices files={sessionScope.attachedFiles} text={draftText.composerText} draftKey={draftKey}
+                    chatDraft={sessionScope.newSessionDraftOpen && sessionScope.newSessionDraft.target === 'chat'}
+                    radius={preferences.chatInputRadius} target={sessionScope.isBtwActive ? null : frameTargetFor(
+                        sessionScope.newSessionDraftOpen ? sessionScope.newSessionDraft : null,
+                        sessionScope.currentSessionId, sessionScope.currentSessionDirectoryForSync)}
                     inputs={attachmentInputs} otherVariantText={otherVariantText}
                     attachmentsToSend={inlineContext.attachmentsToSend} open={openAttachmentByName} />
                 <VideoNarrationRows files={sessionScope.attachedFiles} text={draftText.composerText} draftKey={draftKey} />

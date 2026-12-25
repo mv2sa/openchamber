@@ -126,16 +126,21 @@ export function offerComposerVideo(composerRef: ComposerRef, { draftKey, newDraf
     };
     const offer: VideoOffer = {
         file, target, progress, cancel, stage: 'choice', compress: () => void choose(true),
-        sendWhenReady: (send, text) => {
+        sendWhenReady: (send, text, modeSignal) => {
             if (offer.stage !== 'compressing' || signal.aborted || queue.offers.length !== 1) return;
-            const unsubscribe = text.subscribe(() => {
-                unsubscribe();
+            const disarm = () => {
+                pendingSend?.unsubscribe();
                 pendingSend = undefined;
                 offer.stage = 'compressing';
                 queue.onProjectSelected?.();
                 queue.changed();
-            });
-            pendingSend = { send, unsubscribe };
+            };
+            const unsubscribe = text.subscribe(disarm);
+            modeSignal.addEventListener('abort', disarm, { once: true });
+            pendingSend = { send, unsubscribe: () => {
+                unsubscribe();
+                modeSignal.removeEventListener('abort', disarm);
+            } };
             offer.stage = 'pending';
             queue.changed();
         },

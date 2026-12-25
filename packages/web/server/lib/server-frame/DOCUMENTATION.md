@@ -95,6 +95,7 @@ The repository credential helper is compared with `originalUrl` without its quer
 - `createBootstrapRuntime(dependencies)`: creates runtime for base app route bootstrap and UI auth controller initialization.
 - Returned API:
   - `setupBaseRoutes(app, options)`
+  - `closeVideoFrames()` cancels extraction and releases staged uploads on shutdown. Replacing the base routes also closes the previous service.
 
 ## Public exports (core-routes.js)
 - `registerServerStatusRoutes(app, dependencies)`: registers status/system endpoints:

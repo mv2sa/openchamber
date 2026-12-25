@@ -59,7 +59,8 @@ preferences are inputs to these owners.
   A changed message keeps the clip for the next explicit Send. The pending
   Send subscribes to edits during preparation so an edit also aborts audio
   extraction, an active speech connection and remaining uploads. A held video
-  still requires a project on retry. Recheck the pending Send before each
+  still requires a project on retry except for the explicit Chat choices below.
+  Recheck the pending Send before each
   upload and after waits, including when a permission reply queues it. Video citations
   append at the end to preserve text selected during compression. See
   `lib/video/DOCUMENTATION.md` for the limits.
@@ -73,6 +74,16 @@ preferences are inputs to these owners.
   session during the wait never sends that session's unfinished draft. The
   first draft keeps its text; nothing is sent until the user presses Enter
   again (#8013).
+- Send and Queue capture the current mode before waiting. Switching modes
+  cancels preparation even when the user switches back. It disarms a pending
+  compressed clip, stops narration and prevents the next upload. An upload
+  already in flight can finish so a deliberate retry reuses the saved file.
+  Start and Send also checks the space, draft, model and unchanged input.
+- A queued row's Send always delivers its captured prompt, files and context.
+  A shell command uses only the live command text. If Send, a magic prompt
+  or Queue fails while its draft is in shell mode, restore the prompt and
+  files once when the shell closes or the user leaves that draft. The queue
+  owns recovery of a queued row's files.
 - A draft has one send or queue write in preparation at a time. A second Enter
   or Send in it is ignored from before the pending-input, attachment and
   held-file waits until the draft is taken (#8939). Waits resume through
@@ -122,7 +133,11 @@ preferences are inputs to these owners.
   when present; recalling a copy would queue it twice. Shell mode leaves the
   queue alone and recalls the session's shell commands, and a shell submission
   sends only the typed command without taking queued prompts, so Enter never
-  runs a queued prompt as a command. Local and extension action commands
+  runs a queued prompt as a command. Shell mode treats file mentions as
+  literal text. Direct Send, automatic review and permission fallbacks to
+  Queue, and parallel launches in shell mode skip file reads, conversion
+  and uploads. Clearing the draft releases temporary video sources.
+  Local and extension action commands
   execute before attached context or queue items are consumed. `/compact` is
   the one queued action: Queue follow-up captures it without consuming attached
   context, while Steer and idle submission keep the direct action path. Typed
@@ -171,6 +186,24 @@ preferences are inputs to these owners.
   In a parallel run, any image-only recipient enables the frame picker and
   automatic preparation. A sibling that accepts video still receives the
   original. The combined input list controls retention of the original bytes.
+- If only the video draw stays transparent, a failed clip can offer **Upload
+  and extract frames**. Only a direct, authenticated web or mobile connection
+  to a managed server with a local decoder can make the offer. The capability
+  check sends no video. The notice names the clip, size, destination and
+  30-minute lifetime. Each action covers one clip. Review uses the draft's
+  progress strip and Cancel. The composer owns review because the phone
+  remounts the notice when it folds the editor. Leaving the draft cancels
+  pending review. Review never starts or resumes a submission. Send
+  and Queue during review stop, so the user can inspect the result first.
+  **Use path only** preserves the ordinary upload at Send. A new Chat can
+  make either choice in its own prepared folder before it has a session.
+  **Use path only** binds to the live draft and prepared folder even when
+  the server capability is pending or unavailable. A temporary copy that
+  expires before commit needs a fresh choice, including after switching to
+  a model that takes video or text only. A parallel run has no single session
+  to adopt a temporary copy. **Upload on Send** returns that clip to the
+  ordinary local-file path with its reviewed images. Only a later Send moves
+  the file. See `sync/DOCUMENTATION.md` for adoption and retry.
 - Mentioned documents and images convert at send or queue time because later
   queue delivery cannot read those sources. Queue capture resolves confirmed
   mentions, snippets and context against what the user saw when typing.
